@@ -13,9 +13,14 @@ enum ProfileFileStore {
         case invalidDate
         case invalidByteLimit
         case invalidDisplayPlacement
+        case changedOnDisk
 
         var errorDescription: String? {
             switch self {
+            case .changedOnDisk:
+                return L.s("Файл расположений обновился. Повтори действие с загруженными данными.",
+                           "The layouts file changed. Try again with the refreshed layouts.",
+                           "布局文件已更新。请使用刷新后的布局重试。")
             case .tooLarge(let limit): return L.s("Файл расположений превышает допустимый размер: \(limit) байт.", "The profiles file exceeds the \(limit)-byte limit.", "布局文件超过 \(limit) 字节的大小限制。")
             case .notRegularFile: return L.s("По пути расположений находится не обычный файл.", "The profiles path is not a regular file.", "布局路径不是普通文件。")
             case .duplicateProfileID: return L.s("В файле расположений повторяются идентификаторы профилей.", "The profiles file contains duplicate profile IDs.", "布局文件包含重复的配置标识符。")
@@ -88,6 +93,23 @@ enum ProfileFileStore {
         }
         if let commit { try commit(replace) }
         else { try replace() }
+    }
+
+    /// Lock the stable sidecar because an atomic rename changes the data file's inode.
+    static func withExclusiveAccess(to url: URL, _ operation: () throws -> Void) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lock = directory.appendingPathComponent(".\(url.lastPathComponent).lock")
+        let descriptor = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, mode_t(0o600))
+        guard descriptor >= 0 else { throw posixError() }
+        defer { close(descriptor) }
+        var metadata = stat()
+        guard fstat(descriptor, &metadata) == 0 else { throw posixError() }
+        guard metadata.st_mode & S_IFMT == S_IFREG else { throw StoreError.notRegularFile }
+        while flock(descriptor, LOCK_EX) == -1 {
+            guard errno == EINTR else { throw posixError() }
+        }
+        try operation()
     }
 
     static func validate(_ profiles: [LayoutProfile]) throws {

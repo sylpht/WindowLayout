@@ -70,6 +70,141 @@ struct DisplayPlacementTests {
         test("offscreen capture has no guessed source display") {
             Geometry.screenIndex(for: CGRect(x: 9000, y: 9000, width: 100, height: 100), in: [primary]) == nil
         }
+        // Issue #2, November 4: the display frames are from the capture log.
+        // Identities and windows are synthetic: that capture returned zero windows.
+        do {
+            let external = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+            let laptop = CGRect(x: -1117, y: -945, width: 1512, height: 945)
+            let right = external.offsetBy(dx: 2560, dy: 0)
+            let builtin = DisplayIdentity(uuid: identity(3).uuid, vendor: 4, model: 5, serial: 3, isBuiltin: true)
+            let layout = DisplayLayout(appKitFrames: [external, laptop, right],
+                                       identities: [identity(1), builtin, identity(2)])
+            let frames = [
+                CGRect(x: 320, y: 180, width: 1280, height: 720),
+                CGRect(x: -928, y: 1629, width: 756, height: 378),
+                CGRect(x: 3200, y: 360, width: 960, height: 540)
+            ]
+            let windows = frames.indices.map { snapshot(frames[$0], index: $0, layout: layout) }
+            var savedLayout = profile(windows[0], layout: layout)
+            savedLayout.windows = windows
+            func restore(_ index: Int, on current: DisplayLayout) -> Result<DisplayPlacement.Target, DisplayPlacement.Failure> {
+                DisplayPlacement.target(snapshot: windows[index], profile: savedLayout, current: current)
+            }
+
+            test("issue 2: capture and restore one window per screen with the laptop below and to the left") {
+                let laptopAX = CGRect(x: -1117, y: 1440, width: 1512, height: 945)
+                guard layout.axFrames == [external, laptopAX, right] else { return false }
+                for index in frames.indices {
+                    let target = try restore(index, on: layout).get()
+                    guard Geometry.screenIndex(for: frames[index], in: layout.axFrames) == index,
+                          target.screenIndex == index, target.frame == frames[index] else { return false }
+                }
+                return true
+            }
+            test("issue 2: swapped same-model monitors follow their serials when the laptop becomes primary") {
+                let current = DisplayLayout(
+                    appKitFrames: [CGRect(origin: .zero, size: laptop.size),
+                                   external.offsetBy(dx: 1117, dy: 945), right.offsetBy(dx: 1117, dy: 945)],
+                    identities: [builtin, identity(10, serial: 2), identity(11, serial: 1)]
+                )
+                let expected = [
+                    CGRect(x: 3997, y: -1260, width: 1280, height: 720),
+                    CGRect(x: 189, y: 189, width: 756, height: 378),
+                    CGRect(x: 1757, y: -1080, width: 960, height: 540)
+                ]
+                for index in windows.indices {
+                    let target = try restore(index, on: current).get()
+                    guard target.screenIndex == [2, 0, 1][index], target.frame == expected[index] else { return false }
+                }
+                return true
+            }
+            test("issue 2: a missing external cannot claim its peer's position during reconnection") {
+                let partial = DisplayLayout(appKitFrames: [external, laptop], identities: [identity(2), builtin])
+                guard fails(restore(0, on: partial), with: .displayMissing) else { return false }
+                let peer = try restore(2, on: partial).get()
+                return peer.screenIndex == 0 && peer.frame == frames[2].offsetBy(dx: -2560, dy: 0)
+            }
+            test("issue 2: duplicate external serials block an ambiguous target without blocking the laptop") {
+                let ambiguous = DisplayLayout(appKitFrames: layout.appKitFrames,
+                                              identities: [identity(1), builtin, identity(2, serial: 1)])
+                guard fails(restore(0, on: ambiguous), with: .ambiguousIdentity) else { return false }
+                return try restore(1, on: ambiguous).get().frame == frames[1]
+            }
+        }
+        let adjacent = CGRect(x: 1440, y: 0, width: 1440, height: 900)
+        let pair = DisplayLayout(appKitFrames: [primary, adjacent], identities: [identity(1), identity(2)])
+        let spanning = snapshot(CGRect(x: 100, y: 100, width: 2300, height: 600), index: 0, layout: pair)
+        let spanningProfile = profile(spanning, layout: pair)
+        test("an unchanged pair preserves a saved 2300-point window across both displays") {
+            try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: pair).get().frame == spanning.frame
+        }
+        test("an unchanged vertical pair preserves a window taller than either display") {
+            let vertical = DisplayLayout(appKitFrames: [primary, CGRect(x: 0, y: -900, width: 1440, height: 900)],
+                                         identities: pair.identities)
+            let window = snapshot(CGRect(x: 100, y: 100, width: 600, height: 1500), index: 0, layout: vertical)
+            return try DisplayPlacement.target(snapshot: window, profile: profile(window, layout: vertical), current: vertical).get().frame == window.frame
+        }
+        test("changing primary preserves the spanning window when the same displays only translate") {
+            let current = DisplayLayout(appKitFrames: [primary, CGRect(x: -1440, y: 0, width: 1440, height: 900)],
+                                        identities: [identity(2), identity(1)])
+            let restored = try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: current).get()
+            return restored.screenIndex == 1 && restored.frame == CGRect(x: -1340, y: 100, width: 2300, height: 600)
+        }
+        test("disconnecting the other spanning display keeps the single-display size safeguard") {
+            let current = DisplayLayout(appKitFrames: [primary], identities: [identity(1)])
+            return try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: current).get().frame
+                == CGRect(x: 100, y: 100, width: 1440, height: 600)
+        }
+        test("a replacement display at the same position does not justify the original span") {
+            let current = DisplayLayout(appKitFrames: pair.appKitFrames, identities: [identity(1), identity(3)])
+            return try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: current).get().frame.width == 1440
+        }
+        test("a gap between displays cannot be filled by their bounding rectangle") {
+            let gap = DisplayLayout(appKitFrames: [primary, CGRect(x: 1600, y: 0, width: 1440, height: 900)],
+                                    identities: pair.identities)
+            let window = snapshot(spanning.frame, index: 0, layout: gap)
+            return try DisplayPlacement.target(snapshot: window, profile: profile(window, layout: gap), current: gap).get().frame.width == 1440
+        }
+        test("an L-shaped arrangement does not preserve a window through its empty corner") {
+            let corner = DisplayLayout(appKitFrames: [primary, CGRect(x: 1440, y: -300, width: 1440, height: 900)],
+                                       identities: pair.identities)
+            let window = snapshot(spanning.frame, index: 0, layout: corner)
+            return try DisplayPlacement.target(snapshot: window, profile: profile(window, layout: corner), current: corner).get().frame.width == 1440
+        }
+        test("moving the neighboring display keeps the single-display fallback") {
+            let moved = DisplayLayout(appKitFrames: [primary, CGRect(x: 0, y: -900, width: 1440, height: 900)],
+                                      identities: pair.identities)
+            return try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: moved).get().frame.width == 1440
+        }
+        test("resizing the source display does not assume the old span still fits") {
+            let resized = DisplayLayout(appKitFrames: [CGRect(x: 0, y: 0, width: 1280, height: 900),
+                                                       CGRect(x: 1280, y: 0, width: 1440, height: 900)],
+                                        identities: pair.identities)
+            return try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: resized).get().frame.width == 1280
+        }
+        test("an ambiguous neighboring identity cannot justify preserving the span") {
+            let ambiguous = DisplayLayout(appKitFrames: [primary, adjacent, CGRect(x: 2880, y: 0, width: 1440, height: 900)],
+                                          identities: [identity(1), identity(2), identity(3, serial: 2)])
+            return try DisplayPlacement.target(snapshot: spanning, profile: spanningProfile, current: ambiguous).get().frame.width == 1440
+        }
+        test("a window beyond all displays still uses the existing offscreen safeguard") {
+            let window = snapshot(CGRect(x: 5000, y: 5000, width: 2300, height: 1500), index: 0, layout: pair)
+            let frame = try DisplayPlacement.target(snapshot: window, profile: profile(window, layout: pair), current: pair).get().frame
+            return frame == CGRect(x: 1360, y: 820, width: 1440, height: 900)
+        }
+        test("single-display oversized windows still shrink") {
+            let single = DisplayLayout(appKitFrames: [primary], identities: [identity(1)])
+            let window = snapshot(spanning.frame, index: 0, layout: single)
+            return try DisplayPlacement.target(snapshot: window, profile: profile(window, layout: single), current: single).get().frame.width == 1440
+        }
+        test("legacy spanning windows preserve size only with their original screen geometry") {
+            var legacy = spanningProfile
+            legacy.placementVersion = nil; legacy.displayIdentities = nil
+            let restored = try DisplayPlacement.target(snapshot: spanning, profile: legacy, current: pair).get()
+            let single = DisplayLayout(appKitFrames: [primary], identities: [identity(1)])
+            let disconnected = try DisplayPlacement.target(snapshot: spanning, profile: legacy, current: single).get()
+            return restored.frame == spanning.frame && disconnected.frame.width == 1440
+        }
         let above = CGRect(x: 0, y: 900, width: 1920, height: 1080)
         let right = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
         let three = DisplayLayout(appKitFrames: [primary, above, right], identities: [identity(1), identity(2), identity(3)])

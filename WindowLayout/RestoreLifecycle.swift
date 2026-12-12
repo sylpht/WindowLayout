@@ -70,3 +70,28 @@ final class RestoreLifecycle {
 
     deinit { observers.forEach { center.removeObserver($0) } }
 }
+
+/// Core Graphics sends notifications for each display. Schedule one capture per
+/// transition and invalidate it as soon as any end notification arrives.
+final class DisplaySnapshotGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt = 0
+    private var active = false
+
+    func begin() -> UInt? {
+        lock.withLock {
+            guard !active else { return nil }
+            generation &+= 1
+            active = true
+            return generation
+        }
+    }
+
+    func finish() {
+        lock.withLock { active = false }
+    }
+
+    func isCurrent(_ token: UInt) -> Bool {
+        lock.withLock { active && generation == token }
+    }
+}

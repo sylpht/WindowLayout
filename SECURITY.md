@@ -23,9 +23,28 @@ WindowLayout reads (via macOS Accessibility API) and persists:
 It does **not** collect, transmit, or use:
 
 - Account credentials, tokens, or API keys
-- Telemetry, analytics, or crash reports
+- Usage analytics or raw crash dumps
 - Window contents (screenshots, text within apps)
 - Personal data beyond what's listed above
+
+## Error reports
+
+**Report a Bug** opens a GitHub draft with a preview. The user chooses whether to
+publish it. The draft omits window titles, window contents, paths, display serials
+and raw logs.
+
+Automatic error reports are off by default and require consent to the configured
+HTTPS destination. Reports carry the WindowLayout version and build, the macOS
+version, a fixed error category and a count. A random ID belongs to one batch
+and lets the receiver ignore retries. Reports exclude installation identifiers,
+raw logs, window or app details, display identifiers and exact event times.
+On the next launch, the app can count an uncleared prior session as an unexpected
+exit. This does not include a crash dump.
+
+Disabling reports cancels pending requests and clears the local queue. Changing
+the destination requires new consent. The bundled receiver stores aggregate
+counts and batch IDs for retry deduplication. Network infrastructure can still
+see request metadata such as the source IP.
 
 ## Where this data lives
 
@@ -39,15 +58,13 @@ the same Apple ID can read it.
 
 ## Distribution integrity
 
-WindowLayout releases are ad-hoc signed (no Apple Developer Program). To verify
-you have an unmodified release:
+RC3 used ad-hoc signing. RC4 uses the self-signed `WindowLayout Local Release`
+certificate and has no Apple notarization. Check the release notes for the
+specific build. Download the DMG and `SHA256SUMS` from the same
+[official GitHub release](https://github.com/sylpht/WindowLayout/releases).
+In that folder run `shasum -a 256 -c SHA256SUMS` to check the downloaded bytes.
+A matching checksum alone cannot authenticate the publisher.
 
-1. Download via Homebrew (`brew install --cask sylpht/tap/windowlayout`) — brew
-   verifies the SHA256 against the cask formula automatically.
-2. Or compare the SHA256 of the `.dmg` against the value in the GitHub release notes:
-   ```bash
-   shasum -a 256 WindowLayout.dmg
-   ```
-
-If you obtained the app from a source other than github.com/sylpht/WindowLayout
-or `sylpht/tap`, **don't trust it** — re-download from the official channels.
+The in-app updater uses a separate embedded public key to check signed stable
+update information, verifies the disk image digest and checks the candidate
+application's code signature before replacement. See [RELEASE.md](RELEASE.md).

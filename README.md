@@ -22,9 +22,33 @@ WindowLayout fixes this in the menu bar — pure AppKit, universal binary, no El
 > (Sidecar, AirPlay, mirrored displays, ultrawides, vertical orientation,
 > 3+ external monitors, etc.).
 
+## In-app updates
+
+The features below describe the current source and RC4. The **Update…** menu
+checks the latest stable GitHub release only. Until that release includes
+signed update information, download candidates from [Releases](../../releases).
+
+On builds with the release update key, choose **Update…** from the menu. Confirm
+the version to download, then WindowLayout verifies the signed release and
+restarts into it. Install the first copy in Applications. Builds without the
+release update key can still be replaced manually.
+
+When a newer copy starts from outside Applications and finds an older
+`/Applications/WindowLayout.app`, choose **Replace and Open** to update that
+installation. WindowLayout keeps your layouts and a copy of the old app.
+If macOS opens the already-running copy instead, quit it and open the new
+one again. You can also drag the new app into Applications and confirm
+**Replace** in Finder. macOS may ask for Accessibility access again.
+
+After **Replace and Open** or an in-app update that creates a backup, the
+**Last Update…** panel shows Accessibility status for the running copy.
+Its **More…** menu can restore the previous build or move its backup to the
+Trash. Both actions ask for confirmation.
+
 ## Features
 
 - **Save and restore** window positions with one click
+- **Preview saved layouts** on a monitor diagram and choose which windows to restore
 - **Auto-restore** after restart, system wake or monitor reconnection (when enabled)
 - **Multiple named layouts** per display setup — "Work", "Focus", "Weekend"
 - **Launch at Login** — runs silently in the menu bar
@@ -36,73 +60,34 @@ WindowLayout fixes this in the menu bar — pure AppKit, universal binary, no El
 
 ## Install
 
-WindowLayout is signed but not notarised (no $99/yr Apple Developer Program).
-Pick whichever install path you're comfortable with — they're listed from
-zero-friction to most-friction.
-
-### 1. Homebrew — recommended
+For the stable version, use [GitHub Releases](../../releases/latest) or Homebrew.
 
 ```bash
 brew install --cask sylpht/tap/windowlayout
 ```
 
-Updates are one command: `brew upgrade --cask windowlayout`.
+For an experimental build, choose the specific [prerelease](../../releases).
+Download `WindowLayout.dmg` and `SHA256SUMS` from the same release. Run
+`shasum -a 256 -c SHA256SUMS` in the download folder. Back up existing layouts
+before testing. Open the disk image and copy WindowLayout to Applications.
 
-> **Accessibility permission resets after every `brew upgrade`**
-> Because WindowLayout uses ad-hoc signing (no $99/yr Apple Developer Program),
-> the binary's identity changes on every release. macOS treats it as a "new" app
-> and revokes the previously granted Accessibility permission. After each
-> `brew upgrade --cask windowlayout` go to **System Settings → Privacy & Security
-> → Accessibility** and re-toggle WindowLayout ON. (Your saved layouts survive
-> the upgrade — only the OS-level permission needs re-granting.)
->
-> **macOS 15 Sequoia note**: even after brew strips the quarantine attribute,
-> Sequoia tightened the rules for apps that use the Accessibility API. On first
-> launch you'll see *"Apple could not verify WindowLayout is free of malware"*
-> with a "Move to Trash" button — **don't move it to trash**. Click **Done**,
-> then:
->
-> 1. Open **System Settings → Privacy & Security**
-> 2. Scroll to the bottom — there's a yellow notice about WindowLayout being blocked
-> 3. Click **"Open Anyway"**, enter your password
-> 4. Re-launch WindowLayout, click "Open" in the confirmation dialog
->
-> After that macOS remembers and never asks again.
->
-> *(Apple removed `spctl --add` in Sequoia, so there's no longer a one-line
-> Terminal shortcut. Going through System Settings once is the only way.)*
-
-### 2. Build from source — also zero warnings
-
-```bash
-git clone https://github.com/sylpht/WindowLayout.git
-cd WindowLayout
-./build.sh
-```
-
-Takes ~30 seconds. Requires macOS 13+ and Xcode Command Line Tools
-(`xcode-select --install`). Locally built apps have no quarantine attribute
-to begin with, so Gatekeeper doesn't bother them.
-
-### 3. Direct DMG download
-
-Download the [latest release](../../releases). On first launch:
-
-- **Right-click** WindowLayout in Applications → **Open** → click "Open" in the dialog.
-
-Or, in Terminal once:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/WindowLayout.app
-```
-
-After the first launch, double-click works normally.
+RC4 uses a local self-signed certificate and has no Apple notarization.
+macOS may block the first launch. Check the source and follow
+[Apple’s guidance](https://support.apple.com/en-us/102445) only if you trust the app.
+Grant [Accessibility access](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
+to the installed copy. A change from an older signature may require renewed
+permission. Check **Help → Diagnostics…** for the build and access status.
 
 ## Usage
 
 1. Arrange your windows however you like them
 2. Menu bar icon → **Save New Layout…**, give it a name
-3. Disconnect your monitor, reconnect later → windows snap back
+3. Move the windows and select the saved layout to test manual restore.
+4. Enable **Automatic window restore** to try restoring on reconnect with Stage Manager off.
+
+WindowLayout works with existing windows. It does not reopen apps or save or
+change Space membership. For a reproducible test on physical displays, see
+[Restore diagnostics](docs/restore-diagnostics.md).
 
 Keyboard hints inside the menu:
 - Hold **⌥** → each layout row becomes a delete action
@@ -119,12 +104,13 @@ agree. This is the fix.
 
 ### Build
 ```bash
-./build.sh       # compile, sign, install to /Applications
+./build.sh --no-install   # build and sign locally without replacing the installed app
 ```
 
 ### Tests
 ```bash
-./run_tests.sh   # 33 unit + integration tests, no XCTest dependency
+./run_tests.sh
+bash Tests/onboarding_permission.sh
 ```
 
 ### Project structure
@@ -146,10 +132,22 @@ run_tests.sh              Compile + run tests
 
 ### Code signing
 
-The build script signs with an Apple Development certificate so that Accessibility
-permission survives rebuilds. For your own setup, replace the `IDENTITY` variable
-in `build.sh` with your own developer cert, or use `-` for ad-hoc signing
-(permission will reset every build).
+For local development, select an existing Apple Development identity explicitly.
+Run `security find-identity -v -p codesigning` to find its name or SHA-1 fingerprint,
+then build without installing or launching the app.
+
+```bash
+WL_SIGN_IDENTITY="Apple Development: Your Name (CERTIFICATE_ID)" ./build.sh --no-install
+```
+
+You can also set `WL_SIGN_IDENTITY` in the gitignored `.signing.local` file. An
+explicit environment value takes precedence. Reusing a certificate and compatible
+designated requirement lets macOS recognize rebuilt code as the same app. Live
+Accessibility access after an update still needs verification.
+
+Without a configured identity, `build.sh` uses ad-hoc signing. A replacement
+build may require renewed permission. [RELEASE.md](RELEASE.md) describes how
+to compare signing requirements and verify live access after an update.
 
 ## Contributing
 

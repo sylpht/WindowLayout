@@ -211,6 +211,108 @@ test("Restore diagnostics — frame comparisons tolerate one point of AX roundin
         && !RestoreFrameResult.framesMatch(frame, CGRect(x: 0, y: 0, width: 802, height: 600))
 }
 
+test("Restore operation report — partial movement is off target even when setters report success") {
+    let before = CGRect(x: 0, y: 0, width: 800, height: 600)
+    let target = CGRect(x: 500, y: 0, width: 1000, height: 600)
+    let after = before.offsetBy(dx: 500, dy: 0)
+    let sizeErrors: [Int32] = [0, -25202]
+    for sizeError in sizeErrors {
+        var counts = RestoreOperationCounts(saved: 1)
+        counts.record(RestoreFrameResult(before: before, target: target, after: after,
+                                         sizeError: sizeError, positionError: 0))
+        guard counts.confirmedAtTarget == 0, counts.alreadyAtTarget == 0,
+              counts.offTarget == 1, counts.unverified == 0, counts.unmatched == 0,
+              !counts.allAtTarget else { return false }
+    }
+    return true
+}
+
+test("Restore operation report — missing baseline confirms target without claiming already there") {
+    let target = CGRect(x: 500, y: 100, width: 800, height: 600)
+    var counts = RestoreOperationCounts(saved: 2)
+    counts.record(RestoreFrameResult(before: target, target: target, after: target,
+                                     sizeError: 0, positionError: 0))
+    guard counts.confirmedAtTarget == 1, counts.alreadyAtTarget == 1,
+          counts.unmatched == 1, !counts.allAtTarget else { return false }
+    counts.record(RestoreFrameResult(before: nil, target: target, after: target,
+                                     sizeError: 0, positionError: 0))
+    return counts.confirmedAtTarget == 2 && counts.alreadyAtTarget == 1
+        && counts.offTarget == 0 && counts.unverified == 0 && counts.unmatched == 0
+        && counts.allAtTarget
+}
+
+test("Restore operation report — missing final readback stays unverified even if baseline was at target") {
+    let target = CGRect(x: 500, y: 100, width: 800, height: 600)
+    let baselines: [CGRect?] = [target, nil]
+    var counts = RestoreOperationCounts(saved: baselines.count)
+    for before in baselines {
+        counts.record(RestoreFrameResult(before: before, target: target, after: nil,
+                                         sizeError: 0, positionError: 0))
+    }
+    return counts.confirmedAtTarget == 0 && counts.alreadyAtTarget == 0
+        && counts.offTarget == 0 && counts.unverified == 2 && counts.unmatched == 0
+        && !counts.allAtTarget
+}
+
+test("Restore operation report — unmatched windows exclude consumed unresolved placements and AX attempts") {
+    let target = CGRect(x: 500, y: 100, width: 800, height: 600)
+    let away = target.offsetBy(dx: -300, dy: 0)
+    var counts = RestoreOperationCounts(saved: 6)
+    counts.record(RestoreFrameResult(before: away, target: target, after: target,
+                                     sizeError: 0, positionError: 0))
+    counts.record(RestoreFrameResult(before: nil, target: target, after: away,
+                                     sizeError: 0, positionError: -25202))
+    counts.record(RestoreFrameResult(before: away, target: target, after: nil,
+                                     sizeError: nil, positionError: -25204))
+    counts.placementUnresolved += 1
+    return counts.saved == 6 && counts.confirmedAtTarget == 1 && counts.alreadyAtTarget == 0
+        && counts.offTarget == 1 && counts.unverified == 1 && counts.placementUnresolved == 1
+        && counts.unmatched == 2 && !counts.allAtTarget
+}
+
+test("Restore operation report — all targets require confirmation for every saved window") {
+    let target = CGRect(x: 500, y: 100, width: 800, height: 600)
+    var counts = RestoreOperationCounts(saved: 2)
+    guard !counts.allAtTarget, counts.unmatched == 2 else { return false }
+    counts.record(RestoreFrameResult(before: target.offsetBy(dx: -300, dy: 0), target: target,
+                                     after: target, sizeError: 0, positionError: 0))
+    guard !counts.allAtTarget, counts.confirmedAtTarget == 1,
+          counts.unmatched == 1 else { return false }
+    counts.record(RestoreFrameResult(before: target.offsetBy(dx: 300, dy: 0), target: target,
+                                     after: target, sizeError: 0, positionError: 0))
+    return counts.allAtTarget && counts.confirmedAtTarget == 2 && counts.alreadyAtTarget == 0
+        && counts.offTarget == 0 && counts.unverified == 0
+        && counts.placementUnresolved == 0 && counts.unmatched == 0
+}
+
+test("Restore operation report — target readback remains evidence despite a setter error") {
+    let target = CGRect(x: 500, y: 100, width: 800, height: 600)
+    var counts = RestoreOperationCounts(saved: 1)
+    counts.record(RestoreFrameResult(before: target, target: target, after: target,
+                                     sizeError: -25202, positionError: -25202))
+    return counts.confirmedAtTarget == 1 && counts.alreadyAtTarget == 1
+        && counts.offTarget == 0 && counts.unverified == 0 && counts.unmatched == 0
+        && counts.allAtTarget
+}
+
+test("Restore operation report — an empty saved set is not a successful restoration") {
+    let counts = RestoreOperationCounts(saved: 0)
+    return counts.confirmedAtTarget == 0 && counts.alreadyAtTarget == 0
+        && counts.offTarget == 0 && counts.unverified == 0
+        && counts.placementUnresolved == 0 && counts.unmatched == 0 && !counts.allAtTarget
+}
+
+test("Diagnostics — current access is separate from an earlier denied operation") {
+    let previousLanguage = L.userPreference
+    defer { L.userPreference = previousLanguage }
+    L.userPreference = .en
+    let denied = LayoutOperationReport(action: .restore, outcome: .blocked(.accessibilityDenied))
+    let text = L.diagnosticsText(version: "1.1.3", build: "7", macOS: "27.2.0",
+                                 displayCount: 3, trusted: true, report: denied)
+    return text.contains("WindowLayout 1.1.3, build 7")
+        && text.contains("Accessibility: allowed\nDisplays: 3\n\nLast operation:\nNo access to windows")
+}
+
 test("LayoutProfile — Codable round-trip preserves all fields") {
     let original = LayoutProfile(
         id: UUID(),
@@ -481,7 +583,7 @@ test("LayoutProfile.revisionTime — picks max(capturedAt, modifiedAt)") {
 }
 
 // ── 16 ────────────────────────────────────────────────────────
-test("iCloudSync.merge — old tombstones (>30 days) garbage-collected") {
+test("iCloudSync.merge — old and recent deletions retain compact markers") {
     let oldTomb = LayoutProfile(
         id: UUID(), displaySignature: "sig", name: "ancient",
         capturedAt: Date(timeIntervalSince1970: 0),
@@ -495,7 +597,9 @@ test("iCloudSync.merge — old tombstones (>30 days) garbage-collected") {
         deletedAt: Date(timeIntervalSinceNow: -1 * 24 * 3600)
     )
     let merged = iCloudSync.merge(local: [oldTomb, recentTomb], remote: [])
-    return merged.count == 1 && merged[0].name == "recent"
+    let expectedIDs = Set([oldTomb.id, recentTomb.id])
+    return Set(merged.map(\.id)) == expectedIDs
+        && merged.allSatisfy { $0.deletedAt != nil && $0.name.isEmpty && $0.windows.isEmpty }
 }
 
 // ── 17 ────────────────────────────────────────────────────────

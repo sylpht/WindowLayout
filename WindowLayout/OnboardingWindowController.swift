@@ -3,6 +3,8 @@ import AppKit
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     private var permissionTimer: Timer?
+    private var isAccessibilityTrusted: () -> Bool = AXIsProcessTrusted
+    private var displayedTrust: Bool?
     private var permissionStatusLabel: NSTextField?
     private var permissionButton: NSButton?
     private var permissionCard: NSView?
@@ -16,7 +18,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private static var leftColX: CGFloat { hPad }
     private static var rightColX: CGFloat { hPad + colWidth + colGap }
 
-    convenience init() {
+    convenience init(isAccessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: Self.W, height: Self.H),
             styleMask: [.titled, .closable, .fullSizeContentView],
@@ -31,10 +33,15 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         window.center()
 
         self.init(window: window)
+        self.isAccessibilityTrusted = isAccessibilityTrusted
         window.delegate = self
         setupContent()
         refreshPermissionState()
+        // Changes in System Settings do not have to start with the Grant button.
+        startPolling()
     }
+
+    deinit { permissionTimer?.invalidate() }
 
     func windowWillClose(_ notification: Notification) {
         permissionTimer?.invalidate()
@@ -415,7 +422,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Permission logic
 
     private func refreshPermissionState() {
-        let granted = AXIsProcessTrusted()
+        let granted = isAccessibilityTrusted()
+        guard displayedTrust != granted else { return }
+        displayedTrust = granted
         if granted {
             permissionStatusLabel?.stringValue = L.s("Разрешено — можно работать",
                                                      "Granted — you're good to go",
@@ -429,8 +438,6 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
                                             accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
             permissionIcon?.contentTintColor = .systemGreen
-            permissionTimer?.invalidate()
-            permissionTimer = nil
         } else {
             permissionStatusLabel?.stringValue = L.s(
                 "Нужно, чтобы двигать окна за тебя",
@@ -454,16 +461,12 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         _ = AXIsProcessTrustedWithOptions(opts)
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
         NSWorkspace.shared.open(url)
-        startPolling()
     }
 
     private func startPolling() {
         permissionTimer?.invalidate()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if AXIsProcessTrusted() {
-                DispatchQueue.main.async { self.refreshPermissionState() }
-            }
+            self?.refreshPermissionState()
         }
     }
 

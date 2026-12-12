@@ -279,6 +279,70 @@ struct SyncSafetyTests {
             }
             return true
         }
+        test("aged deletion survives disk sync and a later stale device") {
+            try withSync { sync, url in
+                let live = profile("Deleted while the other Mac was offline")
+                var deleted = live
+                deleted.deletedAt = Date(timeIntervalSinceNow: -90 * 86400)
+                let initiallyMerged = try sync.mergeAndPush(localSnapshot: [deleted]).get()
+                guard initiallyMerged.count == 1, initiallyMerged[0].deletedAt == deleted.deletedAt,
+                      let persisted = try ProfileFileStore.read(from: url), persisted.count == 1 else { return false }
+
+                // The offline Mac reconnects only after the previous 30-day expiry.
+                let afterStalePush = try sync.mergeAndPush(localSnapshot: [live]).get()
+                let reverseMerge = iCloudSync.merge(local: persisted, remote: [live])
+                return afterStalePush.count == 1 && afterStalePush[0].id == live.id
+                    && afterStalePush[0].deletedAt != nil
+                    && reverseMerge.count == 1 && reverseMerge[0].deletedAt != nil
+            }
+        }
+        test("persistent tombstones discard large legacy payloads but preserve live profiles") {
+            try withSync { sync, url in
+                let live = profile("Keep this live profile")
+                let deletedAt = Date(timeIntervalSinceNow: -90 * 86400)
+                let modifiedAt = Date(timeIntervalSince1970: 2000)
+                let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+                let deleted = LayoutProfile(id: UUID(),
+                    displaySignature: String(repeating: "display", count: 100_000),
+                    name: String(repeating: "name", count: 100_000),
+                    capturedAt: Date(timeIntervalSince1970: 1000),
+                    windows: [WindowSnapshot(bundleID: "test", windowTitle: "Private old title",
+                        frame: frame, normalizedFrame: .zero, screenIndex: 0)],
+                    screenFrames: [frame], isAutoSnapshot: true, deletedAt: deletedAt,
+                    modifiedAt: modifiedAt, placementVersion: LayoutProfile.currentPlacementVersion,
+                    displayIdentities: [DisplayIdentity(uuid: UUID().uuidString,
+                        vendor: 1, model: 2, serial: 3, isBuiltin: false)])
+                for timestamp in [deletedAt, Date()] {
+                    var legacy = deleted
+                    legacy.deletedAt = timestamp
+                    for (local, remote) in [([legacy, live], [LayoutProfile]()),
+                                             ([live], [legacy])] {
+                        let merged = iCloudSync.merge(local: local, remote: remote)
+                        guard let marker = merged.first(where: { $0.id == deleted.id }),
+                              let unchanged = merged.first(where: { $0.id == live.id }),
+                              marker.deletedAt == timestamp, marker.capturedAt == deleted.capturedAt,
+                              marker.modifiedAt == modifiedAt,
+                              marker.name.isEmpty, marker.displaySignature.isEmpty,
+                              marker.windows.isEmpty, marker.screenFrames.isEmpty,
+                              marker.placementVersion == nil, marker.displayIdentities == nil,
+                              let encoded = iCloudSync.canonicalProfileData(marker), encoded.count < 512,
+                              iCloudSync.canonicalProfileData(unchanged) == iCloudSync.canonicalProfileData(live)
+                        else { return false }
+                        try ProfileFileStore.validate(merged)
+                        // Compaction must also converge with an old client's full
+                        // tombstone and remain unchanged across repeated merges.
+                        for (left, right) in [([marker], [legacy]), ([legacy], [marker])] {
+                            let again = iCloudSync.merge(local: left, remote: right)
+                            guard again.count == 1,
+                                  iCloudSync.canonicalProfileData(again[0]) == encoded else { return false }
+                        }
+                    }
+                }
+                let written = try sync.mergeAndPush(localSnapshot: [deleted, live]).get()
+                let storedBytes = try Data(contentsOf: url).count
+                return written.count == 2 && storedBytes < 1024
+            }
+        }
         test("equal serialized revisions converge in either merge order") {
             var a = profile("Rename-A")
             a.modifiedAt = Date(timeIntervalSince1970: 1700000000.1231)

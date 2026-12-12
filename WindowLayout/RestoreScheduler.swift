@@ -26,7 +26,7 @@ final class RestoreScheduler {
     private let restore: () -> Void
     private let manualRestore: () -> Void
     private let enqueue: Enqueue
-    private let now: () -> Date
+    private let uptime: () -> TimeInterval
     private let onScheduled: (String, Trigger) -> Void
     private let onAttempt: (Attempt) -> Void
     private var cancellations: [Cancellation] = []
@@ -39,7 +39,9 @@ final class RestoreScheduler {
              let work = DispatchWorkItem(block: action)
              DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
              return { work.cancel() }
-         }, now: @escaping () -> Date = Date.init,
+         }, uptime: @escaping () -> TimeInterval = {
+             TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+         },
          onScheduled: @escaping (String, Trigger) -> Void = { _, _ in },
          onAttempt: @escaping (Attempt) -> Void = { _ in }) {
         self.isEnabled = isEnabled
@@ -47,7 +49,7 @@ final class RestoreScheduler {
         self.restore = restore
         self.manualRestore = manualRestore ?? restore
         self.enqueue = enqueue
-        self.now = now
+        self.uptime = uptime
         self.onScheduled = onScheduled
         self.onAttempt = onAttempt
     }
@@ -56,9 +58,11 @@ final class RestoreScheduler {
         cancelPending()
         guard isEnabled() else { return }
         let generation = self.generation
-        let scheduledAt = now()
+        let scheduledAt = uptime()
+        let delays: [TimeInterval] = [2.5, 6, 14]
+        var nextAttemptIndex = 0
         onScheduled(signature, trigger)
-        for (index, delay) in [2.5, 6.0, 14.0].enumerated() {
+        for (index, delay) in delays.enumerated() {
             let cancellation = enqueue(delay) { [weak self] in
                 guard let self, self.generation == generation else { return }
                 let currentSignature = self.currentSignature()
@@ -66,8 +70,14 @@ final class RestoreScheduler {
                     self.cancelPending()
                     return
                 }
-                self.onAttempt(Attempt(trigger: trigger, number: index + 1, delay: delay,
-                                       elapsed: self.now().timeIntervalSince(scheduledAt),
+                // A busy main queue can deliver several expired timers together.
+                // Use the latest due retry and leave later deadlines intact.
+                let elapsed = self.uptime() - scheduledAt
+                let attemptIndex = max(index, delays.lastIndex(where: { $0 <= elapsed }) ?? index)
+                guard attemptIndex >= nextAttemptIndex else { return }
+                nextAttemptIndex = attemptIndex + 1
+                self.onAttempt(Attempt(trigger: trigger, number: attemptIndex + 1,
+                                       delay: delays[attemptIndex], elapsed: elapsed,
                                        scheduledSignature: signature,
                                        currentSignature: currentSignature))
                 self.restore()

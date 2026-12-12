@@ -15,7 +15,7 @@ final class RestoreSchedulerFixture {
     var enabled = true
     var trusted = true
     var signature = "display-A"
-    var date = Date(timeIntervalSince1970: 100)
+    var uptime: TimeInterval = 100
     var jobs: [Job] = []
     var attempts: [RestoreScheduler.Attempt] = []
     var restores = 0
@@ -28,7 +28,7 @@ final class RestoreSchedulerFixture {
             jobs.append(job)
             return { job.cancelled = true }
         },
-        now: { [unowned self] in date },
+        uptime: { [unowned self] in uptime },
         onAttempt: { [unowned self] in attempts.append($0) }
     )
 }
@@ -39,12 +39,36 @@ func runRestoreSchedulerTests(_ test: (String, () -> Bool) -> Void) {
         f.scheduler.schedule(for: f.signature)
         guard f.jobs.map(\.delay) == [2.5, 6, 14] else { return false }
         for job in f.jobs {
-            f.date = Date(timeIntervalSince1970: 100 + job.delay)
+            f.uptime = 100 + job.delay
             job.action()
         }
         return f.restores == 3 && f.attempts.map(\.number) == [1, 2, 3]
             && f.attempts.map(\.elapsed) == [2.5, 6, 14]
             && f.attempts.allSatisfy { $0.scheduledSignature == "display-A" && $0.currentSignature == "display-A" }
+    }
+
+    test("Restore scheduler — coalesces three overdue retries delivered in a burst") {
+        let f = RestoreSchedulerFixture()
+        f.scheduler.schedule(for: f.signature)
+        for (job, elapsed) in zip(f.jobs, [17.049, 17.070, 17.079]) {
+            f.uptime = 100 + elapsed
+            job.action()
+        }
+        return f.restores == 1 && f.attempts.map(\.number) == [3]
+            && f.attempts.map(\.delay) == [14]
+    }
+
+    test("Restore scheduler — keeps a future retry after coalescing overdue work") {
+        let f = RestoreSchedulerFixture()
+        f.scheduler.schedule(for: f.signature)
+        f.uptime = 106.25
+        f.jobs[0].action()
+        f.jobs[1].action()
+        guard f.restores == 1 && f.attempts.map(\.number) == [2] else { return false }
+
+        f.uptime = 114
+        f.jobs[2].action()
+        return f.restores == 2 && f.attempts.map(\.number) == [2, 3]
     }
 
     test("Restore scheduler — disabling cancels remaining retries without undoing the first") {

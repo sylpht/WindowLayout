@@ -5,9 +5,9 @@
 #
 # Signing identity:
 #   1. Set $WL_SIGN_IDENTITY in env, or
-#   2. Put `WL_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)"` into
+#   2. Put `WL_SIGN_IDENTITY="Apple Development: Your Name (CERTIFICATE_ID)"` into
 #      .signing.local (gitignored), or
-#   3. Falls back to ad-hoc "-" (Accessibility permission resets every build).
+#   3. Falls back to ad-hoc "-" (changed builds may need renewed Accessibility).
 # Secure timestamps default on for named Developer ID Application identities.
 # Set WL_SIGN_TIMESTAMP=1 for distribution certificates selected by fingerprint;
 # other local builds use --timestamp=none and need no timestamp service.
@@ -59,6 +59,7 @@ STAGE="$WORKDIR/WindowLayout.app"
 
 SOURCES=(
   WindowLayout/Log.swift
+  WindowLayout/ErrorReporter.swift
   WindowLayout/Localization.swift
   WindowLayout/Geometry.swift
   WindowLayout/DisplayPlacement.swift
@@ -70,21 +71,36 @@ SOURCES=(
   WindowLayout/RestoreDiagnostics.swift
   WindowLayout/RestoreScheduler.swift
   WindowLayout/RestoreLifecycle.swift
+  WindowLayout/PreviewLayout.swift
   WindowLayout/LayoutManager.swift
   WindowLayout/HotKeyManager.swift
   WindowLayout/OnboardingWindowController.swift
+  WindowLayout/PreviewWindowController.swift
   WindowLayout/StatusBarController.swift
   WindowLayout/AppDelegate.swift
+  WindowLayout/UpdateFeed.swift
+  WindowLayout/UpdateInstaller.swift
+  WindowLayout/UpdateMenuController.swift
+  WindowLayout/UpdateWindows.swift
   WindowLayout/main.swift
 )
+
+UPDATE_TEST_FLAG=()
+if [ "${WL_UPDATE_TEST:-0}" = 1 ]; then
+    if [ "$INSTALL" != 0 ]; then
+        echo "Test build requires --no-install." >&2
+        exit 1
+    fi
+    UPDATE_TEST_FLAG=(-D WL_UPDATE_TEST)
+fi
 
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 
 echo "▶ Compiling arm64…"
-swiftc "${SOURCES[@]}" -sdk "$SDK" -target arm64-apple-macos13.0 -o "$WORKDIR/WindowLayout_arm64"
+swiftc "${UPDATE_TEST_FLAG[@]}" "${SOURCES[@]}" -sdk "$SDK" -target arm64-apple-macos13.0 -o "$WORKDIR/WindowLayout_arm64"
 
 echo "▶ Compiling x86_64…"
-swiftc "${SOURCES[@]}" -sdk "$SDK" -target x86_64-apple-macos13.0 -o "$WORKDIR/WindowLayout_x86_64"
+swiftc "${UPDATE_TEST_FLAG[@]}" "${SOURCES[@]}" -sdk "$SDK" -target x86_64-apple-macos13.0 -o "$WORKDIR/WindowLayout_x86_64"
 
 echo "▶ Creating universal binary…"
 lipo -create "$WORKDIR/WindowLayout_arm64" "$WORKDIR/WindowLayout_x86_64" \
@@ -92,6 +108,12 @@ lipo -create "$WORKDIR/WindowLayout_arm64" "$WORKDIR/WindowLayout_x86_64" \
 rm -f "$WORKDIR/WindowLayout_arm64" "$WORKDIR/WindowLayout_x86_64"
 
 cp WindowLayout/Info.plist "$STAGE/Contents/"
+if [ -n "${WL_UPDATE_PUBLIC_KEY:-}" ]; then
+    /usr/bin/plutil -replace WLUpdatePublicKey -string "$WL_UPDATE_PUBLIC_KEY" "$STAGE/Contents/Info.plist"
+fi
+if [ -n "${WL_ERROR_REPORT_URL:-}" ]; then
+    /usr/bin/plutil -replace WLErrorReportURL -string "$WL_ERROR_REPORT_URL" "$STAGE/Contents/Info.plist"
+fi
 cp WindowLayout/AppIcon.icns "$STAGE/Contents/Resources/"
 
 echo "▶ Signing as: $IDENTITY"

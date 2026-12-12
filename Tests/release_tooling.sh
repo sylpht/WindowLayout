@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise release policy and CLI planning in temporary fixtures; never build or publish.
+# Exercise release policy and signing with isolated tool stubs; never build or publish.
 set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,6 +28,7 @@ make_fixture() {
         "$FIXTURE/release" "$FIXTURE/bin" || return 1
     cp "$REPO_ROOT/make_release.sh" "$FIXTURE/" || return 1
     cp "$REPO_ROOT/scripts/release_policy.sh" "$FIXTURE/scripts/" || return 1
+    cp "$REPO_ROOT/scripts/check_signing_continuity.sh" "$FIXTURE/scripts/" || return 1
     cat > "$FIXTURE/WindowLayout/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -41,6 +42,10 @@ EOF
     cp "$CASK" "$FIXTURE/original-cask" || return 1
     printf 'keep existing release asset\n' > "$FIXTURE/release/WindowLayout.dmg"
     cp "$FIXTURE/release/WindowLayout.dmg" "$FIXTURE/original-dmg" || return 1
+    printf 'icon fixture\n' > "$FIXTURE/WindowLayout/AppIcon.icns"
+    printf 'entitlements fixture\n' > "$FIXTURE/WindowLayout/WindowLayout.entitlements"
+    mkdir "$FIXTURE/tmp" "$FIXTURE/WindowLayout.app" || return 1
+    printf 'keep dev app\n' > "$FIXTURE/WindowLayout.app/untouched"
     local tool
     for tool in xcrun swiftc lipo codesign hdiutil gh git; do
         cat > "$FIXTURE/bin/$tool" <<'EOF'
@@ -55,10 +60,265 @@ EOF
 
 execute_cli() {
     if PATH="$FIXTURE/bin:$PATH" RELEASE_TEST_TOOL_LOG="$FIXTURE/tool-calls" \
+        RELEASE_TEST_CASE="$FIXTURE" WL_SIGN_IDENTITY="${TEST_IDENTITY-}" \
+        RELEASE_TEST_FAIL="${BUILD_FAILURE-}" \
         /bin/bash "$FIXTURE/make_release.sh" "$@" > "$CLI_OUTPUT" 2>&1; then
         CLI_STATUS=0
     else
         CLI_STATUS=$?
+    fi
+}
+
+enable_build_stubs() {
+    cat > "$FIXTURE/bin/build-tool" <<'STUB'
+#!/bin/bash
+set -eo pipefail
+name=${0##*/}
+printf '%s %s\n' "$name" "$*" >> "$RELEASE_TEST_TOOL_LOG"
+allowed_path() {
+    case "$1" in
+        "$RELEASE_TEST_CASE"/*) ;;
+        /*|*../*) exit 101 ;;
+    esac
+}
+case "$name" in
+    mktemp)
+        template=${@: -1}
+        case "$template" in
+            /tmp/*) template="$RELEASE_TEST_CASE/tmp/${template##*/}" ;;
+            *) allowed_path "$template" ;;
+        esac
+        if [ "$1" = -d ]; then /usr/bin/mktemp -d "$template"; else /usr/bin/mktemp "$template"; fi
+        ;;
+    xcrun) printf '/fake-sdk\n' ;;
+    swiftc|lipo)
+        [ "$RELEASE_TEST_FAIL" != compile ] || exit 91
+        output=''
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -o|-output) output=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        allowed_path "$output"
+        printf 'binary fixture\n' > "$output"
+        ;;
+    codesign)
+        app=${@: -1}
+        allowed_path "$app"
+        if [ "$1" = --verify ]; then
+            [ "$RELEASE_TEST_FAIL" != verify ] || exit 92
+            [ -e "$app/Contents/_CodeSignature/fixture" ] || exit 93
+            requirement=''
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -R|--test-requirement) requirement=$2; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            if [ -n "$requirement" ]; then
+                case "$requirement" in =*) ;; *) exit 104 ;; esac
+                printf '%s\n' "$requirement" > "$RELEASE_TEST_CASE/requirement"
+                [ "$RELEASE_TEST_FAIL" != certificate-type ] || exit 94
+            fi
+        else
+            [ "$RELEASE_TEST_FAIL" != sign ] || exit 95
+            identity='' timestamp=default runtime='' entitlements=''
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --sign) identity=$2; shift 2 ;;
+                    --timestamp) timestamp=secure; shift ;;
+                    --timestamp=none) timestamp=none; shift ;;
+                    --options) runtime=$2; shift 2 ;;
+                    --entitlements) entitlements=$2; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            [ "$runtime" = runtime ] && [ "$entitlements" = WindowLayout/WindowLayout.entitlements ] || exit 96
+            /bin/mkdir -p "$app/Contents/_CodeSignature"
+            printf '%s\n' "$identity" > "$app/Contents/_CodeSignature/fixture"
+            printf '%s\n' "$identity" > "$RELEASE_TEST_CASE/signed-identity"
+            printf '%s\n' "$timestamp" > "$RELEASE_TEST_CASE/timestamp"
+        fi
+        ;;
+    xattr) allowed_path "${@: -1}" ;;
+    ditto)
+        [ "$1" = --noextattr ] && [ "$2" = --noacl ] || exit 97
+        allowed_path "$3"
+        allowed_path "$4"
+        /usr/bin/ditto "$@"
+        ;;
+    hdiutil)
+        case "$1" in
+            create)
+                [ "$RELEASE_TEST_FAIL" != image-create ] || exit 98
+                allowed_path "${@: -1}"
+                printf 'new verified DMG\n' > "${@: -1}"
+                ;;
+            verify) [ "$RELEASE_TEST_FAIL" != image-verify ] || exit 99 ;;
+            *) exit 100 ;;
+        esac
+        ;;
+    cp|mv|mkdir|rm)
+        for arg in "$@"; do case "$arg" in -*) ;; *) allowed_path "$arg" ;; esac; done
+        if [ "$name" = cp ] && [[ "${@: -1}" == "$RELEASE_TEST_CASE/release/"* || "${@: -1}" == release/* ]]; then
+            case "$RELEASE_TEST_FAIL" in
+                copy) printf 'partial copy\n' > "${@: -1}"; exit 102 ;;
+                copy-corrupt) printf 'corrupt copy\n' > "${@: -1}"; exit 0 ;;
+            esac
+        fi
+        "/bin/$name" "$@"
+        ;;
+    *) exit 103 ;;
+esac
+STUB
+    chmod +x "$FIXTURE/bin/build-tool" || return 1
+    local tool
+    for tool in mktemp xcrun swiftc lipo codesign xattr ditto hdiutil cp mv mkdir rm open pkill pgrep killall gh git; do
+        ln -sf build-tool "$FIXTURE/bin/$tool" || return 1
+    done
+    cat > "$FIXTURE/scripts/check_signing_continuity.sh" <<'STUB'
+#!/bin/bash
+set -eu
+[ "$#" -eq 2 ] && [ -d "$1" ] && [ -d "$2" ] || exit 105
+printf 'continuity %s\n' "$*" >> "$RELEASE_TEST_TOOL_LOG"
+printf '%s\n' "$1" > "$RELEASE_TEST_CASE/checked-previous"
+printf '%s\n' "$2" > "$RELEASE_TEST_CASE/checked-candidate"
+[ "$RELEASE_TEST_FAIL" != continuity ] || exit 106
+STUB
+    chmod +x "$FIXTURE/scripts/check_signing_continuity.sh"
+}
+
+assert_release_preserved() {
+    cmp -s "$FIXTURE/original-dmg" "$FIXTURE/release/WindowLayout.dmg" \
+        && cmp -s "$FIXTURE/original-cask" "$CASK" \
+        && [ "$(cat "$FIXTURE/WindowLayout.app/untouched")" = 'keep dev app' ] \
+        || fail "Failed release changed an existing artifact"
+}
+
+reject_signing() {
+    make_fixture || return 1
+    TEST_IDENTITY="$1"
+    shift
+    execute_cli --tag v1.1.3 "$@"
+    [ "$CLI_STATUS" -ne 0 ] || fail "Invalid signing configuration succeeded" || return 1
+    assert_untouched
+}
+
+release_signing() {
+    make_fixture || return 1
+    TEST_IDENTITY="$1"
+    local expected_timestamp="$2"
+    shift 2
+    enable_build_stubs || return 1
+    printf 'printf unexpected > local-signing-was-sourced\nWL_SIGN_IDENTITY="Apple Development: Local Default (OTHER)"\n' \
+        > "$FIXTURE/.signing.local"
+    execute_cli --tag v1.1.3-rc.3 "$@"
+    [ "$CLI_STATUS" -eq 0 ] || { cat "$CLI_OUTPUT" >&2; fail "Stubbed release failed"; return 1; }
+    [ "$(cat "$FIXTURE/signed-identity")" = "${TEST_IDENTITY:--}" ] \
+        && [ "$(cat "$FIXTURE/timestamp")" = "$expected_timestamp" ] \
+        && [ ! -e "$FIXTURE/local-signing-was-sourced" ] \
+        && [ "$(cat "$FIXTURE/release/WindowLayout.dmg")" = 'new verified DMG' ] \
+        && [ "$(cat "$FIXTURE/WindowLayout.app/untouched")" = 'keep dev app' ] \
+        && cmp -s "$FIXTURE/original-cask" "$CASK" \
+        && [ -z "$(ls -A "$FIXTURE/tmp")" ] \
+        || fail "Release signing or artifact isolation failed" || return 1
+    ! grep -Eq '^(open|pkill|pgrep|killall|gh|git) ' "$FIXTURE/tool-calls" \
+        || fail "Release invoked a lifecycle or publication tool" || return 1
+    if [ "$expected_timestamp" = secure ]; then
+        [ -f "$FIXTURE/requirement" ] || fail "Developer ID requirement was never checked" || return 1
+        local required
+        for required in 'com.windowlayout.app' 'anchor apple generic' '1.2.840.113635.100.6.2.6' '1.2.840.113635.100.6.1.13'; do
+            grep -F "$required" "$FIXTURE/requirement" >/dev/null \
+                || fail "Incomplete Developer ID requirement" || return 1
+        done
+        grep -Ei 'migration.*(access|consent)|grant.*(access|consent)' "$CLI_OUTPUT" >/dev/null \
+            || fail "Identity migration omitted the renewed-consent warning" || return 1
+        [ ! -e "$FIXTURE/checked-previous" ] || fail "Migration unexpectedly ran the continuity check" || return 1
+    else
+        [ ! -e "$FIXTURE/requirement" ] || fail "Ad-hoc signing was checked as Developer ID" || return 1
+    fi
+    local required
+    for required in --all-architectures --deep --strict; do
+        grep '^codesign --verify ' "$FIXTURE/tool-calls" | grep -F -- "$required" >/dev/null \
+            || fail "Incomplete signature verification" || return 1
+    done
+    grep '^swiftc ' "$FIXTURE/tool-calls" | grep -F -- ' -O ' >/dev/null \
+        && grep -F 'hdiutil verify ' "$FIXTURE/tool-calls" >/dev/null \
+        || fail "Optimized build or image verification was omitted"
+}
+
+local_selfsigned_release() {
+    release_signing 'WindowLayout Local Release' none --identity-migration || return 1
+    grep '^codesign --force ' "$FIXTURE/tool-calls" \
+        | grep -F -- '--sign WindowLayout Local Release' >/dev/null \
+        || fail "Local identity was not handed to codesign" || return 1
+}
+
+release_failure() {
+    make_fixture || return 1
+    enable_build_stubs || return 1
+    TEST_IDENTITY=0123456789ABCDEF0123456789ABCDEF01234567
+    BUILD_FAILURE="$1"
+    execute_cli --tag v1.1.3-rc.3 --identity-migration
+    [ "$CLI_STATUS" -ne 0 ] || fail "Expected release failure was ignored" || return 1
+    assert_release_preserved || return 1
+    [ -z "$(ls -A "$FIXTURE/tmp")" ] \
+        && [ -z "$(find "$FIXTURE/release" -name '.WindowLayout.dmg.*' -print)" ] \
+        || fail "Failed release left staging files" || return 1
+    case "$BUILD_FAILURE" in
+        sign|verify|certificate-type)
+            ! grep -F 'hdiutil create ' "$FIXTURE/tool-calls" >/dev/null \
+                || fail "Rejected signature was packaged"
+            ;;
+    esac
+}
+
+reject_continuity() {
+    make_fixture || return 1
+    TEST_IDENTITY='Developer ID Application: Test (FAKE)'
+    local previous="$FIXTURE/previous app"
+    mkdir "$previous" || return 1
+    local args=(--tag v1.1.3-rc.3)
+    case "$1" in
+        missing) ;;
+        missing-value) args+=(--previous-app) ;;
+        nonexistent) args+=(--previous-app "$FIXTURE/missing.app" --dry-run) ;;
+        conflicting) args+=(--previous-app "$previous" --identity-migration --dry-run) ;;
+        duplicate-previous) args+=(--previous-app "$previous" --previous-app "$previous" --dry-run) ;;
+        duplicate-migration) args+=(--identity-migration --identity-migration --dry-run) ;;
+        ad-hoc-previous) TEST_IDENTITY=''; args+=(--ad-hoc --previous-app "$previous" --dry-run) ;;
+        ad-hoc-migration) TEST_IDENTITY=''; args+=(--ad-hoc --identity-migration --dry-run) ;;
+        *) return 1 ;;
+    esac
+    execute_cli "${args[@]}"
+    [ "$CLI_STATUS" -ne 0 ] || fail "Invalid continuity configuration succeeded" || return 1
+    assert_untouched
+}
+
+continuity_release() {
+    make_fixture || return 1
+    enable_build_stubs || return 1
+    TEST_IDENTITY='Developer ID Application: Test (FAKE)'
+    BUILD_FAILURE="$1"
+    local previous="$FIXTURE/previous app"
+    mkdir "$previous" || return 1
+    printf 'keep previous app\n' > "$previous/untouched"
+    execute_cli --tag v1.1.3-rc.3 --previous-app "$previous"
+    [ "$(cat "$FIXTURE/checked-previous")" = "$previous" ] \
+        && [[ "$(cat "$FIXTURE/checked-candidate")" == "$FIXTURE/tmp/"*/WindowLayout.app ]] \
+        && [ "$(cat "$previous/untouched")" = 'keep previous app' ] \
+        && [ -z "$(ls -A "$FIXTURE/tmp")" ] \
+        || fail "Continuity checker arguments or artifact isolation failed" || return 1
+    if [ "$BUILD_FAILURE" = continuity ]; then
+        [ "$CLI_STATUS" -ne 0 ] || fail "Failed continuity check was ignored" || return 1
+        assert_release_preserved || return 1
+        ! grep -F 'hdiutil create ' "$FIXTURE/tool-calls" >/dev/null \
+            || fail "Incompatible release was packaged"
+    else
+        [ "$CLI_STATUS" -eq 0 ] \
+            && [ "$(cat "$FIXTURE/release/WindowLayout.dmg")" = 'new verified DMG' ] \
+            || { cat "$CLI_OUTPUT" >&2; fail "Compatible release failed"; return 1; }
     fi
 }
 
@@ -84,6 +344,12 @@ plan_release() {
     execute_cli --tag "$tag" --dry-run "$@"
     [ "$CLI_STATUS" -eq 0 ] || { cat "$CLI_OUTPUT" >&2; fail "Dry-run failed"; return 1; }
     assert_untouched || return 1
+    if [[ " $* " != *' --ad-hoc '* ]]; then
+        grep -F 'WL_SIGN_IDENTITY is required' "$CLI_OUTPUT" >/dev/null \
+            || fail "Dry-run hid the missing distribution identity" || return 1
+        grep -F -- '--previous-app or --identity-migration is required' "$CLI_OUTPUT" >/dev/null \
+            || fail "Dry-run hid the missing continuity policy" || return 1
+    fi
     local command
     command=$(grep 'gh release create' "$CLI_OUTPUT") || fail "No release command in plan" || return 1
     case "$command" in
@@ -104,7 +370,7 @@ plan_release() {
 missing_cask() {
     make_fixture || return 1
     rm "$CASK" || return 1
-    execute_cli --tag v1.1.3 --update-cask --dry-run
+    execute_cli --tag v1.1.3 --ad-hoc --update-cask --dry-run
     [ "$CLI_STATUS" -ne 0 ] || fail "Missing opt-in cask was accepted" || return 1
     [ ! -e "$CASK" ] && [ ! -e "$FIXTURE/tool-calls" ] \
         && cmp -s "$FIXTURE/original-dmg" "$FIXTURE/release/WindowLayout.dmg" \
@@ -221,7 +487,7 @@ test_case "unknown options rejected" reject_cli --tag v1.1.3 --unknown --dry-run
 test_case "prerelease plan preserves tag and leaves stable cask untouched" plan_release v1.1.3-rc.2
 test_case "prerelease stable-cask opt-in rejected before work" reject_cli --tag v1.1.3-rc.2 --update-cask --dry-run
 test_case "stable plan requires no cask mutation by default" plan_release v1.1.3
-test_case "stable opt-in dry-run still leaves files untouched" plan_release v1.1.3 --update-cask
+test_case "stable opt-in dry-run still leaves files untouched" plan_release v1.1.3 --ad-hoc --update-cask
 test_case "stable opt-in requires an existing cask" missing_cask
 test_case "prerelease plan works without a local cask" plan_without_cask
 test_case "helper leaves prerelease cask untouched" helper_skips_cask v1.1.3-rc.2
@@ -234,6 +500,36 @@ test_case "missing cask SHA rejected before mutation" helper_invalid_sha missing
 test_case "duplicate cask SHA rejected before mutation" helper_invalid_sha duplicate
 test_case "same-version cask with missing SHA is rejected" helper_invalid_sha missing 1.1.3
 test_case "same-version cask with duplicate SHA is rejected" helper_invalid_sha duplicate 1.1.3
+test_case "release requires an explicit distribution identity before work" reject_signing ''
+test_case "implicit ad-hoc identity is rejected before work" reject_signing '-'
+test_case "Apple Development identity is rejected before work" reject_signing 'Apple Development: Test (FAKE)'
+test_case "malformed certificate fingerprint is rejected before work" reject_signing 0123456789ABCDEF
+test_case "ad-hoc mode rejects a conflicting distribution identity" reject_signing 'Developer ID Application: Test (FAKE)' --ad-hoc
+test_case "signed release cannot precompute a cask SHA before notarization" reject_signing 'Developer ID Application: Test (FAKE)' --identity-migration --update-cask
+test_case "signed cask update is rejected during dry-run planning" reject_signing 'Developer ID Application: Test (FAKE)' --identity-migration --update-cask --dry-run
+test_case "named Developer ID signs the release with a secure timestamp" release_signing 'Developer ID Application: Test (FAKE)' secure --identity-migration
+test_case "certificate fingerprint is preserved and checked as Developer ID" release_signing 0123456789ABCDEF0123456789ABCDEF01234567 secure --identity-migration
+test_case "local self-signed release signs offline without the Apple-anchor requirement" local_selfsigned_release
+test_case "ad-hoc test release requires explicit opt-in and disables timestamps" release_signing '' none --ad-hoc
+test_case "explicit ad-hoc identity is accepted only with its opt-in flag" release_signing '-' none --ad-hoc
+test_case "compilation failure preserves the previous release" release_failure compile
+test_case "signing failure preserves the previous release" release_failure sign
+test_case "strict verification failure prevents packaging" release_failure verify
+test_case "non-distribution certificate is rejected by artifact verification" release_failure certificate-type
+test_case "image creation failure preserves the previous release" release_failure image-create
+test_case "image verification failure preserves the previous release" release_failure image-verify
+test_case "failed output copy preserves the previous release" release_failure copy
+test_case "corrupt output copy preserves the previous release" release_failure copy-corrupt
+test_case "normal release requires a previous app or explicit migration before work" reject_continuity missing
+test_case "previous-app flag requires a path" reject_continuity missing-value
+test_case "nonexistent previous app is rejected even while planning" reject_continuity nonexistent
+test_case "comparison and migration flags are mutually exclusive" reject_continuity conflicting
+test_case "repeated previous-app flag is rejected" reject_continuity duplicate-previous
+test_case "repeated identity-migration flag is rejected" reject_continuity duplicate-migration
+test_case "ad-hoc diagnostic rejects a previous-app comparison" reject_continuity ad-hoc-previous
+test_case "ad-hoc diagnostic rejects an identity migration flag" reject_continuity ad-hoc-migration
+test_case "normal update checks its previous app with spaces in its path" continuity_release ''
+test_case "failed continuity check preserves the previous release and prevents packaging" continuity_release continuity
 
 printf '\nRelease tooling: %s passed, %s failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

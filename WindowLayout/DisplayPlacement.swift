@@ -42,7 +42,8 @@ enum DisplayPlacement {
         case .failure(let failure): return .failure(failure)
         case .success(let match):
             let target = Geometry.denormalize(snapshot.normalizedFrame, in: screens[match.index])
-            return .success(Target(frame: Geometry.clamp(target, into: screens[match.index]),
+            return .success(Target(frame: clampedFrame(target, snapshot: snapshot, sourceIndex: snapshot.screenIndex,
+                                                       profile: profile, current: current, targetIndex: match.index),
                                    screenIndex: match.index, method: match.method))
         }
     }
@@ -107,7 +108,39 @@ enum DisplayPlacement {
         let index = matches[0]
         let normalized = Geometry.normalize(snapshot.frame, in: source)
         let target = Geometry.denormalize(normalized, in: screens[index])
-        return .success(Target(frame: Geometry.clamp(target, into: screens[index]),
+        return .success(Target(frame: clampedFrame(target, snapshot: snapshot, sourceIndex: oldIndex,
+                                                   profile: profile, current: current, targetIndex: index),
                                screenIndex: index, method: "legacyGeometry-resaveRecommended"))
+    }
+
+    private static func clampedFrame(_ target: CGRect, snapshot: WindowSnapshot, sourceIndex: Int,
+                                     profile: LayoutProfile, current: DisplayLayout, targetIndex: Int) -> CGRect {
+        let screens = current.axFrames
+        let fallback = Geometry.clamp(target, into: screens[targetIndex])
+        guard fallback != target else { return target }
+        let savedScreens = DisplayLayout(appKitFrames: profile.screenFrames, identities: []).axFrames
+        guard savedScreens.indices.contains(sourceIndex), target.width >= 50, target.height >= 50,
+              savedScreens[sourceIndex].size == screens[targetIndex].size else { return fallback }
+        let original = profile.placementVersion == nil ? snapshot.frame
+            : Geometry.denormalize(snapshot.normalizedFrame, in: savedScreens[sourceIndex])
+        let participating = savedScreens.indices.filter { !savedScreens[$0].intersection(original).isEmpty }
+        guard participating.count > 1, Geometry.isFullyCovered(original, by: savedScreens),
+              Geometry.isFullyCovered(target, by: screens) else { return fallback }
+
+        // Preserve a span only when all displays it used still form the same layout.
+        // A primary-display change can translate that layout without changing its shape.
+        let dx = screens[targetIndex].minX - savedScreens[sourceIndex].minX
+        let dy = screens[targetIndex].minY - savedScreens[sourceIndex].minY
+        for index in participating {
+            let expected = savedScreens[index].offsetBy(dx: dx, dy: dy)
+            if profile.placementVersion != nil, let identities = profile.displayIdentities {
+                guard case .success(let match) = resolve(savedIndex: index, saved: identities, current: current.identities),
+                      screens[match.index] == expected else { return fallback }
+            } else {
+                // Legacy profiles have no identities; retain their geometry-only policy.
+                guard screens.filter({ $0 == expected }).count == 1 else { return fallback }
+            }
+        }
+        return target
     }
 }

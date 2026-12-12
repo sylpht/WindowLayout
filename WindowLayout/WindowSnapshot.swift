@@ -23,7 +23,7 @@ struct LayoutProfile: Codable, Identifiable {
     /// Auto-snapshots are hidden from the UI but used by auto-restore as a fallback.
     var isAutoSnapshot: Bool? = nil
     /// Tombstone for iCloud sync: when set, this profile is hidden from UI but kept on disk
-    /// so the deletion propagates to other Macs. Garbage-collected after 30 days.
+    /// so the deletion propagates to other Macs, including long-offline replicas.
     var deletedAt: Date? = nil
     /// Last modification (rename, etc.) for iCloud merge tie-break. nil = never modified
     /// since capture. Merge picks max(capturedAt, modifiedAt) when comparing two copies.
