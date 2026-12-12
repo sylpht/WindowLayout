@@ -33,13 +33,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// keeps the count the same but produces a different signature, and the user
     /// expects layouts for the new display to restore.
     private var lastSignature: String = ""
+    private let snapshotGate = DisplaySnapshotGate()
     private var isFirstLaunch = false
+    private var localReplacementInProgress = false
     private var axPollTimer: Timer?
     private var lastAXState: Bool = AXIsProcessTrusted()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let replacement = UpdateInstaller.localReplacement() {
+            offerLocalReplacement(replacement)
+            return
+        }
+        ErrorReporter.shared.startSession()
+        UpdateInstaller.reportLastFailureIfNeeded()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        Log.info("App launched — version \(version), signature \(DisplayConfiguration.current().signature)")
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        Log.info("App launched — version \(version), build \(build), axTrusted=\(lastAXState), signature \(DisplayConfiguration.current().signature)")
         // Touch LayoutManager.shared first so its observer for iCloud-remote-change is
         // registered before iCloudSync.shared starts watching. Avoids losing a remote
         // change that fires during the tiny window between iCloud init and observer setup.
@@ -55,14 +64,81 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         startAXPolling()
         restoreLifecycle.start(isFirstLaunch: isFirstLaunch)
 
+        UpdateMenuController.shared.scheduleCompletionNotice { [weak self] in
+            self?.showStandardStartupUI()
+        }
+    }
+
+    private func showStandardStartupUI() {
         if isFirstLaunch {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 self?.showOnboarding()
             }
         } else if !AXIsProcessTrusted() {
-            let opts = [kAXTrustedCheckOptionPrompt.takeRetainedValue() as String: true] as CFDictionary
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             AXIsProcessTrustedWithOptions(opts)
         }
+    }
+
+    private func offerLocalReplacement(_ replacement: UpdateInstaller.LocalReplacement) {
+        let choice = NSAlert()
+        if replacement.canReplace {
+            choice.messageText = L.s("Заменить WindowLayout в «Программах»?",
+                                     "Replace WindowLayout in Applications?", "替换“应用程序”中的 WindowLayout？")
+            choice.informativeText = "\(replacement.installedVersion) → \(replacement.newVersion)\n\n" + L.s(
+                "Новая сборка откроется из «Программ». Раскладки сохранятся. macOS может снова запросить Универсальный доступ.",
+                "The new build will open from Applications. Your layouts will be kept. macOS may ask for Accessibility access again.",
+                "新版将从“应用程序”打开，并保留您的布局。macOS 可能会再次请求辅助功能权限。"
+            )
+            choice.addButton(withTitle: L.s("Заменить и открыть", "Replace and Open", "替换并打开"))
+        } else {
+            choice.messageText = L.s("Открыть WindowLayout из «Программ»?",
+                                     "Open WindowLayout from Applications?", "从“应用程序”打开 WindowLayout？")
+            choice.informativeText = L.s("Установленная версия", "Installed version", "已安装版本")
+                + " \(replacement.installedVersion)"
+            choice.addButton(withTitle: L.s("Открыть установленную", "Open Installed Copy", "打开已安装的版本"))
+        }
+        choice.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
+        NSApp.activate(ignoringOtherApps: true)
+        guard choice.runModal() == .alertFirstButtonReturn else {
+            NSApp.terminate(nil)
+            return
+        }
+
+        localReplacementInProgress = true
+        Task { @MainActor in
+            let progress = UpdateProgressWindow()
+            if replacement.canReplace { progress.show(.verifying) }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if replacement.canReplace {
+                        try UpdateInstaller.replaceLocalInstallation(replacement) { stage in
+                            Task { @MainActor in progress.showReplacementStage(stage) }
+                        }
+                    } else {
+                        try UpdateInstaller.openInstalledCopy(replacement)
+                    }
+                }.value
+            } catch {
+                progress.close()
+                Log.warn("Local replacement: \(error.localizedDescription)")
+                let failure = NSAlert()
+                failure.alertStyle = .warning
+                failure.messageText = L.s("Не удалось открыть WindowLayout из «Программ»",
+                                          "Couldn’t Open WindowLayout from Applications", "无法从“应用程序”打开 WindowLayout")
+                failure.informativeText = error.localizedDescription
+                failure.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
+                NSApp.activate(ignoringOtherApps: true)
+                failure.runModal()
+            }
+            progress.close()
+            localReplacementInProgress = false
+            NSApp.terminate(nil)
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        UpdateMenuController.shared.refreshCompletionAccess()
     }
 
     func showOnboarding() {
@@ -104,6 +180,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            self.snapshotGate.finish()
             let newSig = DisplayConfiguration.current().signature
             let signatureChanged = newSig != self.lastSignature
             let oldSig = self.lastSignature
@@ -139,19 +216,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func installDisplayReconfigurationCallback() {
         let ptr = Unmanaged.passUnretained(self).toOpaque()
         CGDisplayRegisterReconfigurationCallback({ _, flags, userData in
-            guard flags.contains(.beginConfigurationFlag) else { return }
             guard let userData else { return }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+            guard flags.contains(.beginConfigurationFlag) else {
+                delegate.snapshotGate.finish()
+                return
+            }
+            guard let token = delegate.snapshotGate.begin() else { return }
             DispatchQueue.main.async {
-                delegate.autoSnapshotBeforeChange()
+                delegate.autoSnapshotBeforeChange(token: token)
             }
         }, ptr)
     }
 
-    private func autoSnapshotBeforeChange() {
-        // Only snapshot if Accessibility is granted — otherwise captureWindows is a no-op.
+    private func autoSnapshotBeforeChange(token: UInt) {
         guard AXIsProcessTrusted() else { return }
-        LayoutManager.shared.captureAutoSnapshot()
+        LayoutManager.shared.captureAutoSnapshot(expectedSignature: lastSignature) {
+            snapshotGate.isCurrent(token)
+        }
     }
 
     // MARK: - Accessibility polling
@@ -168,13 +250,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("Accessibility permission changed: \(current ? "granted" : "revoked")")
                 self.statusBarController?.refreshMenu()
                 self.restoreLifecycle.accessibilityDidChange(trusted: current)
+                Task { @MainActor in UpdateMenuController.shared.refreshCompletionAccess() }
             }
         }
     }
 
     // MARK: - Global hotkeys
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        localReplacementInProgress || UpdateMenuController.shared.diskOperationInProgress
+            ? .terminateCancel : .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard statusBarController != nil else { return }
+        ErrorReporter.shared.endSession()
         restoreLifecycle.shutdown()
         axPollTimer?.invalidate()
         if let observer = autoRestorePreferenceObserver {
@@ -203,18 +293,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             modifiers: modCmdShiftOpt
         ) { [weak self] in
             let name = LayoutManager.shared.suggestedNameForNewLayout()
-            // saveCurrentLayout returns nil if no windows could be captured
-            // (AX denied, no apps, all excluded). Only flash on actual save.
-            if LayoutManager.shared.saveCurrentLayout(name: name) != nil {
-                self?.statusBarController?.flashIconSuccess()
-                self?.statusBarController?.refreshMenu()
-            } else {
-                if let error = LayoutManager.shared.lastStorageError {
-                    self?.statusBarController?.showPersistenceError(error)
-                } else {
-                    Log.warn("Hotkey ⌘⇧⌥S — save was a no-op (no windows captured)")
-                }
-            }
+            LayoutManager.shared.saveCurrentLayout(name: name)
+            self?.statusBarController?.showManualOperationFeedback()
         }
 
         // ⌘⇧⌥R → restore most-recent layout for current setup
@@ -223,16 +303,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             modifiers: modCmdShiftOpt
         ) { [weak self] in
             self?.restoreScheduler.restoreManually()
-            if LayoutManager.shared.lastPlacementUnresolvedCount > 0 {
-                self?.statusBarController?.showPlacementWarning(count: LayoutManager.shared.lastPlacementUnresolvedCount)
-                return
-            }
-            // Only flash if apply actually moved something (AX granted, profile matched).
-            if LayoutManager.shared.lastApplyMovedWindows {
-                self?.statusBarController?.flashIconSuccess()
-            } else {
-                Log.warn("Hotkey ⌘⇧⌥R — no immediate frame change observed; see restore diagnostics")
-            }
+            self?.statusBarController?.showManualOperationFeedback()
         }
     }
 }

@@ -9,6 +9,7 @@ WindowLayout.app/
 WindowLayout*.app/
 /tmp/WindowLayout.app/
 WindowLayout_bin
+WindowLayout.zip
 TestRunner
 build/
 *.dmg
@@ -32,6 +33,9 @@ Package.resolved
 
 # Local signing secrets
 *.p12
+*.key
+*.p8
+__pycache__/
 signing_identity.local
 .signing.local
 /release/

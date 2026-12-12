@@ -23,12 +23,13 @@ or completeness; partial reports beat no reports.
 
 **Your setup**
 - macOS version: <!-- e.g. 15.7 — Apple menu → About This Mac -->
-- WindowLayout version: <!-- defaults read com.windowlayout.app — or just check About -->
+- WindowLayout version and build: <!-- Help → Diagnostics -->
 - Monitor setup: <!-- e.g. "MacBook Pro 14" built-in + LG UltraFine 27" over Thunderbolt" -->
 - Roughly how many saved layouts:
 - Installed via: <!-- brew / direct DMG download / built from source -->
 
 **Last few log lines (optional but very helpful)**
+<!-- Redact private names, paths and monitor identifiers. Do not attach profiles.json. -->
 ```
 tail -30 ~/Library/Logs/WindowLayout/WindowLayout.log
 ```

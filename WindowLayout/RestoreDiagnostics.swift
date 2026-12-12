@@ -43,6 +43,66 @@ struct RestoreFrameResult {
     }
 }
 
+/// A privacy-safe summary of one save or restore operation.
+/// Restore confirmation describes the existing immediate AX readback, not a later guarantee.
+struct LayoutOperationReport: Equatable {
+    enum Action: Equatable {
+        case save, restore, autoRestore
+    }
+
+    enum Blocker: Equatable {
+        case accessibilityDenied, noDisplays, noWindows, storage, profileUnavailable, stageManager
+    }
+
+    enum Outcome: Equatable {
+        case saved(windows: Int, applications: Int, skipped: Int)
+        case restored(RestoreOperationCounts)
+        case blocked(Blocker)
+    }
+
+    let action: Action
+    let outcome: Outcome
+}
+
+/// Counts saved records once across the entire operation, including unavailable apps.
+struct RestoreOperationCounts: Equatable {
+    let saved: Int
+    /// Includes alreadyAtTarget; the remaining buckets are mutually exclusive.
+    private(set) var confirmedAtTarget = 0
+    private(set) var alreadyAtTarget = 0
+    private(set) var offTarget = 0
+    private(set) var unverified = 0
+    var placementUnresolved = 0
+
+    init(saved: Int) {
+        self.saved = saved
+    }
+
+    var unmatched: Int {
+        max(0, saved - confirmedAtTarget - offTarget - unverified - placementUnresolved)
+    }
+
+    var allAtTarget: Bool {
+        saved > 0 && confirmedAtTarget == saved
+            && offTarget == 0 && unverified == 0 && placementUnresolved == 0
+    }
+
+    mutating func record(_ result: RestoreFrameResult) {
+        guard let atTarget = result.immediateTargetMatch else {
+            unverified += 1
+            return
+        }
+        if atTarget {
+            confirmedAtTarget += 1
+            if let before = result.before, RestoreFrameResult.framesMatch(before, result.target) {
+                alreadyAtTarget += 1
+            }
+        } else {
+            offTarget += 1
+        }
+    }
+}
+
 struct RestoreAppCounts {
     let saved: Int
     var processes = 0

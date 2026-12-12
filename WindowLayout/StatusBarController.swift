@@ -4,6 +4,9 @@ import ServiceManagement
 class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
+    private var diagnosticsOpen = false
+    private var issueReportOpen = false
+    private var previewController: PreviewWindowController?
 
     override init() {
         super.init()
@@ -44,19 +47,30 @@ class StatusBarController: NSObject, NSMenuDelegate {
             .withSymbolConfiguration(cfg)
     }
 
-    /// Briefly replace the menu bar icon with a checkmark as visual confirmation.
+    /// Briefly show the result of an explicit operation.
     /// Uses a generation counter so rapid back-to-back flashes don't leave the icon
     /// stuck — only the LATEST scheduled revert actually fires.
     private var flashGeneration: Int = 0
 
-    func flashIconSuccess() {
+    func showManualOperationFeedback() {
+        let manager = LayoutManager.shared
+        guard let report = manager.lastOperationReport, report.action != .autoRestore else { return }
+        if case .blocked(.storage) = report.outcome, let error = manager.lastStorageError {
+            showPersistenceError(error)
+        }
         guard let button = statusItem.button else { return }
+        let symbolName: String
+        switch report.outcome {
+        case .saved: symbolName = "checkmark.circle.fill"
+        case .restored(let counts): symbolName = counts.allAtTarget ? "checkmark.circle.fill" : "info.circle"
+        case .blocked: symbolName = "info.circle"
+        }
         let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        let check = NSImage(systemSymbolName: "checkmark.circle.fill",
-                            accessibilityDescription: nil)?
+        let icon = NSImage(systemSymbolName: symbolName, accessibilityDescription: report.summary)?
             .withSymbolConfiguration(cfg)
-        check?.isTemplate = true
-        button.image = check
+        icon?.isTemplate = true
+        button.image = icon
+        button.toolTip = "WindowLayout · \(report.summary)"
 
         flashGeneration &+= 1
         let myGen = flashGeneration
@@ -90,7 +104,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
                 symbol: "lock.open",
                 sel: #selector(openAccessibilitySettings)
             ))
-            menu.addItem(.separator())
         } else {
             menu.addItem(action(
                 L.s("Сохранить новое расположение…", "Save New Layout…", "保存新布局…"),
@@ -98,17 +111,37 @@ class StatusBarController: NSObject, NSMenuDelegate {
                 sel: #selector(promptSaveLayout),
                 key: "s"
             ))
-
-            if !currentProfiles.isEmpty {
-                menu.addItem(.separator())
-                menu.addItem(sectionHeader(L.s("СОХРАНЁННЫЕ РАСПОЛОЖЕНИЯ", "SAVED LAYOUTS", "已保存的布局")))
-                for p in currentProfiles {
-                    addProfileItems(p)
-                }
-            }
-
-            menu.addItem(.separator())
         }
+
+        if !currentProfiles.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(sectionHeader(L.s("СОХРАНЁННЫЕ РАСПОЛОЖЕНИЯ", "SAVED LAYOUTS", "已保存的布局")))
+            for profile in currentProfiles {
+                addProfileItems(profile, canRestore: isAccessible)
+            }
+            let preview = NSMenuItem(title: L.s("Предпросмотр и выбор окон…", "Preview and Select Windows…", "预览并选择窗口…"),
+                                     action: nil, keyEquivalent: "")
+            preview.image = symbol("rectangle.inset.filled.and.person.filled")
+            let previews = NSMenu()
+            previews.autoenablesItems = false
+            for profile in currentProfiles {
+                let item = action(profile.name, symbol: "display", sel: #selector(previewProfile(_:)))
+                item.representedObject = profile.id.uuidString
+                previews.addItem(item)
+            }
+            preview.submenu = previews
+            menu.addItem(preview)
+        }
+
+        if !isAccessible {
+            menu.addItem(.separator())
+            menu.addItem(action(L.s("Проверить доступ…", "Check Access…", "检查权限…"),
+                                symbol: "checkmark.shield", sel: #selector(showDiagnostics)))
+        } else if let report = LayoutManager.shared.lastOperationReport {
+            menu.addItem(.separator())
+            menu.addItem(action("\(report.summary)…", symbol: "info.circle", sel: #selector(showDiagnostics)))
+        }
+        menu.addItem(.separator())
 
         let stageActive = WindowEnvironment.isStageManagerActive
         let auto = action(
@@ -179,11 +212,28 @@ class StatusBarController: NSObject, NSMenuDelegate {
         // Language submenu
         menu.addItem(makeLanguageMenu())
 
-        menu.addItem(action(
+        let help = NSMenuItem(title: L.s("Помощь", "Help", "帮助"), action: nil, keyEquivalent: "")
+        help.image = symbol("questionmark.circle")
+        let helpMenu = NSMenu()
+        helpMenu.autoenablesItems = false
+        helpMenu.addItem(action(
             L.s("Показать приветствие…", "Show Welcome…", "显示欢迎页…"),
             symbol: "questionmark.circle",
             sel: #selector(showWelcome)
         ))
+        helpMenu.addItem(action(L.s("Диагностика…", "Diagnostics…", "诊断…"),
+                                symbol: "info.circle", sel: #selector(showDiagnostics)))
+        helpMenu.addItem(.separator())
+        let report = action(L.s("Сообщить об ошибке…", "Report a Bug…", "报告问题…"),
+                            symbol: "ladybug", sel: #selector(reportIssue))
+        report.toolTip = L.s("Проверь краткую диагностику перед открытием формы GitHub.",
+                             "Review brief diagnostics before opening the GitHub form.",
+                             "打开 GitHub 表单前，请检查简要诊断信息。")
+        helpMenu.addItem(report)
+        helpMenu.addItem(makeAutomaticReportsMenuItem())
+        help.submenu = helpMenu
+        menu.addItem(help)
+        if let update = UpdateMenuController.shared.menuItem() { menu.addItem(update) }
 
         menu.addItem(.separator())
 
@@ -253,7 +303,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Profile items
 
-    private func addProfileItems(_ profile: LayoutProfile) {
+    private func addProfileItems(_ profile: LayoutProfile, canRestore: Bool) {
         let age = L.timeAgo(Int(Date().timeIntervalSince(profile.capturedAt)))
 
         let restore = NSMenuItem(title: profile.name, action: #selector(restoreProfile(_:)), keyEquivalent: "")
@@ -261,6 +311,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         restore.representedObject = profile.id.uuidString
         restore.image = symbol("arrow.counterclockwise.circle.fill")
         restore.attributedTitle = layoutTitleAttributed(name: profile.name, age: age)
+        restore.isEnabled = canRestore
         menu.addItem(restore)
 
         let deleteWord = L.s("Удалить", "Delete", "删除")
@@ -470,25 +521,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
                 if warn.runModal() != .alertFirstButtonReturn { return }
             }
 
-            if LayoutManager.shared.saveCurrentLayout(name: finalName) != nil {
-                flashIconSuccess()
-                refreshMenu()
-            } else if let error = LayoutManager.shared.lastStorageError {
-                showPersistenceError(error)
-            } else {
-                // Empty capture — usually means AX permission missing or every app excluded.
-                let warn = NSAlert()
-                warn.messageText = L.s("Не удалось сохранить расположение",
-                                       "Couldn't save the layout",
-                                       "无法保存布局")
-                warn.informativeText = L.s(
-                    "Не получилось захватить ни одного окна. Проверь, что Универсальный доступ разрешён в Системных настройках, и что не все приложения исключены.",
-                    "Couldn't capture any windows. Check that Accessibility access is granted in System Settings and that not every app is on the exclusion list.",
-                    "未能捕获任何窗口。请检查系统设置中是否已授予辅助功能权限,以及是否所有应用都被排除了。"
-                )
-                warn.alertStyle = .warning
-                warn.runModal()
-            }
+            LayoutManager.shared.saveCurrentLayout(name: finalName)
+            showManualOperationFeedback()
         }
     }
 
@@ -496,15 +530,25 @@ class StatusBarController: NSObject, NSMenuDelegate {
         guard let idString = sender.representedObject as? String,
               let id = UUID(uuidString: idString) else { return }
         LayoutManager.shared.restoreLayout(id: id)
-        if LayoutManager.shared.lastPlacementUnresolvedCount > 0 {
-            showPlacementWarning(count: LayoutManager.shared.lastPlacementUnresolvedCount)
-            return
+        showManualOperationFeedback()
+    }
+
+    @objc private func previewProfile(_ sender: NSMenuItem) {
+        guard let idString = sender.representedObject as? String,
+              let id = UUID(uuidString: idString),
+              let profile = LayoutManager.shared.profile(id: id) else { return }
+        previewController?.close()
+        let controller = PreviewWindowController(profile: profile, canRestore: { AXIsProcessTrusted() }) { [weak self] selection in
+            if LayoutManager.shared.restoreSelection(selection) {
+                self?.showManualOperationFeedback()
+                self?.refreshMenu()
+            }
         }
-        // Same gate as the hotkey path — don't claim success when AX is denied or
-        // every captured app has since quit (nothing to move).
-        if LayoutManager.shared.lastApplyMovedWindows {
-            flashIconSuccess()
+        controller.onClose = { [weak self, weak controller] in
+            if self?.previewController === controller { self?.previewController = nil }
         }
+        previewController = controller
+        controller.present()
     }
 
     @objc private func deleteProfile(_ sender: NSMenuItem) {
@@ -560,29 +604,184 @@ class StatusBarController: NSObject, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = L.s("Не удалось сохранить изменения", "Couldn't save changes", "无法保存更改")
-        alert.informativeText = L.s(
-            "Изменения не сохранены. Проверь доступ к файлу расположений и свободное место. Если файл повреждён, восстанови его из резервной копии и перезапусти WindowLayout.",
-            "Changes were not saved. Check access to the layouts file and free disk space. If the file is damaged, restore a backup and restart WindowLayout.",
-            "更改未保存。请检查布局文件的访问权限和磁盘可用空间。如果文件已损坏，请从备份恢复并重新启动 WindowLayout。"
-        ) + "\n\n" + error.localizedDescription
+        if case .changedOnDisk? = error as? ProfileFileStore.StoreError {
+            alert.informativeText = error.localizedDescription
+        } else {
+            alert.informativeText = L.s(
+                "Изменения не сохранены. Проверь доступ к файлу расположений и свободное место. Если файл повреждён, восстанови его из резервной копии и перезапусти WindowLayout.",
+                "Changes were not saved. Check access to the layouts file and free disk space. If the file is damaged, restore a backup and restart WindowLayout.",
+                "更改未保存。请检查布局文件的访问权限和磁盘可用空间。如果文件已损坏，请从备份恢复并重新启动 WindowLayout。"
+            ) + "\n\n" + error.localizedDescription
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
         alert.runModal()
     }
 
-    func showPlacementWarning(count: Int) {
-        guard count > 0 else { return }
+    @objc private func showDiagnostics() {
+        DispatchQueue.main.async { [weak self] in self?.presentDiagnostics() }
+    }
+
+    private func presentDiagnostics() {
+        guard !diagnosticsOpen else { return }
+        diagnosticsOpen = true
+        defer { diagnosticsOpen = false }
+
+        let trusted = AXIsProcessTrusted()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let text = L.diagnosticsText(version: version, build: build,
+                                     macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+                                     displayCount: NSScreen.screens.count, trusted: trusted,
+                                     report: LayoutManager.shared.lastOperationReport)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 410, height: 190))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let preview = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        preview.string = text
+        preview.isEditable = false
+        preview.isSelectable = true
+        preview.isVerticallyResizable = true
+        preview.isHorizontallyResizable = false
+        preview.autoresizingMask = [.width]
+        preview.maxSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        preview.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        preview.textContainer?.widthTracksTextView = true
+        preview.textContainerInset = NSSize(width: 8, height: 8)
+        preview.font = .systemFont(ofSize: 13)
+        preview.setAccessibilityLabel(L.s("Текст диагностики", "Diagnostics preview", "诊断预览"))
+        scroll.documentView = preview
+
+        let alert = NSAlert()
+        alert.messageText = L.s("Диагностика WindowLayout", "WindowLayout Diagnostics", "WindowLayout 诊断")
+        alert.informativeText = trusted
+            ? L.s("Можно скопировать показанный текст. Этот текст диагностики не отправляется автоматически.",
+                  "You can copy the text shown below. This diagnostic text is not sent automatically.", "可以复制下方显示的文字，此诊断文本不会自动发送。")
+            : L.s("macOS не подтвердила доступ для этой копии. Если переключатель уже включён, закрой WindowLayout, замени в настройках только его запись на эту копию и запусти её снова.",
+                  "macOS did not confirm access for this copy. If the switch is already on, quit WindowLayout, replace only its entry in Settings with this copy, and reopen it.",
+                  "macOS 尚未确认当前副本的权限。如果开关已开启，请退出 WindowLayout，在系统设置中仅用此副本替换它的条目，然后重新打开。")
+            + "\n\n" + L.s("Запущенная копия (путь не копируется):", "Running copy (path is not copied):",
+                            "正在运行的副本（路径不会复制）：") + "\n" + Bundle.main.bundleURL.path
+        alert.accessoryView = scroll
+        let close = alert.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
+        close.keyEquivalent = "\u{1b}"
+        let copy = alert.addButton(withTitle: L.s("Скопировать диагностику", "Copy Diagnostics", "复制诊断信息"))
+        copy.keyEquivalent = ""
+        if !trusted {
+            alert.addButton(withTitle: L.s("Открыть настройки", "Open Settings", "打开设置"))
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertSecondButtonReturn:
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if !pasteboard.setString(text, forType: .string) { NSSound.beep() }
+        case .alertThirdButtonReturn where !trusted:
+            openAccessibilitySettings()
+        default: break
+        }
+    }
+
+    // MARK: - Error reports
+
+    @objc private func reportIssue() {
+        DispatchQueue.main.async { [weak self] in self?.presentIssueReport() }
+    }
+
+    private func presentIssueReport() {
+        guard !issueReportOpen else { return }
+        issueReportOpen = true
+        defer { issueReportOpen = false }
+        guard let url = L.issueReportURL(
+            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
+            build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?",
+            macOS: ProcessInfo.processInfo.operatingSystemVersion,
+            displayCount: NSScreen.screens.count, trusted: AXIsProcessTrusted(),
+            report: LayoutManager.shared.lastOperationReport
+        ), let previewText = L.issueReportPreview(url: url) else { NSSound.beep(); return }
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 410, height: 190))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let preview = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        preview.string = previewText
+        preview.isEditable = false
+        preview.isSelectable = true
+        preview.isVerticallyResizable = true
+        preview.isHorizontallyResizable = false
+        preview.autoresizingMask = [.width]
+        preview.maxSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        preview.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        preview.textContainer?.widthTracksTextView = true
+        preview.textContainerInset = NSSize(width: 8, height: 8)
+        preview.font = .systemFont(ofSize: 13)
+        preview.setAccessibilityLabel(L.s("Предпросмотр сообщения", "Report preview", "报告预览"))
+        scroll.documentView = preview
+
+        let confirmation = NSAlert()
+        confirmation.messageText = L.s("Сообщить об ошибке", "Report a Bug", "报告问题")
+        confirmation.informativeText = L.s(
+            "При открытии github.com получит показанный текст. В браузере можно дополнить сообщение. Оно станет публичным только после нажатия кнопки публикации на GitHub.",
+            "Opening github.com will send it the text shown below. You can add details in your browser. It becomes public only when you submit it on GitHub.",
+            "打开 github.com 时，将向其发送下方文字。您可以在浏览器中补充详情。只有在 GitHub 上提交后，内容才会公开。"
+        )
+        confirmation.accessoryView = scroll
+        confirmation.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
+        let open = confirmation.addButton(withTitle: L.s("Открыть GitHub", "Open GitHub", "打开 GitHub"))
+        open.keyEquivalent = ""
+        NSApp.activate(ignoringOtherApps: true)
+        guard confirmation.runModal() == .alertSecondButtonReturn else { return }
+        if !NSWorkspace.shared.open(url) {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = L.s("Не удалось открыть GitHub", "Couldn't open GitHub", "无法打开 GitHub")
+            alert.informativeText = L.s("Проверь браузер по умолчанию и попробуй ещё раз.",
+                                       "Check your default browser and try again.", "请检查默认浏览器后重试。")
+            alert.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
+            alert.runModal()
+        }
+    }
+
+    private func makeAutomaticReportsMenuItem() -> NSMenuItem {
+        let reporter = ErrorReporter.shared
+        let available = reporter.destinationHost != nil
+        let item = action(
+            available
+                ? L.s("Автоотчёты об ошибках", "Automatic error reports", "自动错误报告")
+                : L.s("Автоотчёты недоступны в этой сборке", "Automatic reports unavailable in this build", "此版本不支持自动报告"),
+            symbol: "paperplane", sel: #selector(toggleAutomaticReports)
+        )
+        item.isEnabled = available
+        item.state = available && reporter.isEnabled ? .on : .off
+        item.toolTip = available
+            ? L.s("Отправка включается только после согласия. Нажми ещё раз, чтобы выключить.",
+                  "Sending starts only with your consent. Click again to turn it off.", "仅在您同意后开始发送。再次点击即可关闭。")
+            : L.s("Адрес приёма отчётов не настроен. Можно сообщить об ошибке через GitHub.",
+                  "No reporting destination is configured. You can report a bug through GitHub.", "尚未配置报告接收地址。您可以通过 GitHub 报告问题。")
+        return item
+    }
+
+    @objc private func toggleAutomaticReports() {
+        let reporter = ErrorReporter.shared
+        if reporter.isEnabled {
+            reporter.setEnabled(false)
+            refreshMenu()
+            return
+        }
+        guard let host = reporter.destinationHost else { refreshMenu(); return }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = L.s("Часть окон не восстановлена", "Some windows were not restored", "部分窗口未还原")
-        alert.informativeText = L.s(
-            "Не удалось надёжно определить монитор для \(count) окон. Проверь подключение мониторов. Для старого расположения расставь окна вручную и сохрани новое. Одинаковые мониторы без разных серийных номеров могут по-прежнему требовать ручного размещения.",
-            "Couldn't reliably identify a target monitor for \(count) windows. Check the connected monitors. For an older layout, arrange the windows and save a new layout. Identical monitors without unique serial numbers may still need manual placement.",
-            "无法可靠地确定 \(count) 个窗口的目标显示器。请检查已连接的显示器。对于旧布局，请手动排列窗口并保存新布局。没有唯一序列号的相同显示器可能仍需手动排列。"
-        )
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
-        alert.runModal()
+        alert.messageText = L.s("Включить автоотчёты об ошибках?", "Enable automatic error reports?", "启用自动错误报告？")
+        alert.informativeText = L.automaticReportsConsent(destinationHost: host)
+        alert.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
+        let enable = alert.addButton(withTitle: L.s("Включить", "Enable", "启用"))
+        enable.keyEquivalent = ""
+        if alert.runModal() == .alertSecondButtonReturn, reporter.destinationHost == host {
+            reporter.setEnabled(true)
+        }
+        refreshMenu()
     }
 
     @objc private func togglePrivacyHideTitles() {
@@ -620,21 +819,25 @@ class StatusBarController: NSObject, NSMenuDelegate {
         }
         let item = action(title, symbol: "icloud", sel: #selector(toggleSync))
         item.state = sync.enabled ? .on : .off
-        item.isEnabled = sync.isAvailable
+        item.isEnabled = sync.enabled || sync.isAvailable
         item.toolTip = LayoutManager.shared.lastSyncError?.localizedDescription
 
-        if sync.enabled, sync.isAvailable {
-            // Submenu: reveal in Finder + folder path
+        if sync.enabled {
             let sub = NSMenu()
-            let reveal = NSMenuItem(
-                title: L.s("Показать в Finder", "Reveal in Finder", "在 Finder 中显示"),
-                action: #selector(revealSyncFolder), keyEquivalent: ""
-            )
-            reveal.target = self
-            sub.addItem(reveal)
+            sub.addItem(action(L.s("Выключить синхронизацию", "Turn Off Sync", "关闭同步"),
+                               symbol: "icloud.slash", sel: #selector(disableSync)))
+            if sync.isAvailable {
+                sub.addItem(action(L.s("Показать в Finder", "Reveal in Finder", "在 Finder 中显示"),
+                                   symbol: "folder", sel: #selector(revealSyncFolder)))
+            }
             item.submenu = sub
         }
         return item
+    }
+
+    @objc private func disableSync() {
+        iCloudSync.shared.enabled = false
+        refreshMenu()
     }
 
     @objc private func toggleSync() {

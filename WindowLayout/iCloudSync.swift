@@ -293,23 +293,31 @@ final class iCloudSync: NSObject, NSFilePresenter {
     // MARK: - Merge
 
     /// Merge local + remote profiles. Strategy:
-    ///   - Index by `id`. When both sides have the same id, keep the side with newer `capturedAt`.
+    ///   - Index by `id`. When both sides are live, keep the newer revision.
     ///   - Tombstones (`deletedAt != nil`) win over live profiles regardless of capturedAt.
-    ///   - Garbage-collect tombstones older than 30 days.
+    ///   - Retain compact deletion markers so an offline Mac cannot resurrect a deleted id.
+    ///     A marker has no variable-size profile payload; the store byte limit still applies.
     static func merge(local: [LayoutProfile], remote: [LayoutProfile]) -> [LayoutProfile] {
         var byID: [UUID: LayoutProfile] = [:]
-        for p in local + remote {
+        for profile in local + remote {
+            let p = compactDeletionMarker(profile)
             if let existing = byID[p.id] {
                 byID[p.id] = newer(existing, p)
             } else {
                 byID[p.id] = p
             }
         }
-        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
-        return byID.values.filter { p in
-            guard let d = p.deletedAt else { return true }
-            return d > cutoff
-        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        return byID.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    private static func compactDeletionMarker(_ profile: LayoutProfile) -> LayoutProfile {
+        guard let deletedAt = profile.deletedAt else { return profile }
+        // Keep the existing Codable shape for older readers, but discard names,
+        // display metadata and window data that a deletion never needs to restore.
+        // Preserve revision dates so merging markers remains deterministic.
+        return LayoutProfile(id: profile.id, displaySignature: "", name: "",
+                             capturedAt: profile.capturedAt, windows: [], screenFrames: [],
+                             deletedAt: deletedAt, modifiedAt: profile.modifiedAt)
     }
 
     private static func newer(_ a: LayoutProfile, _ b: LayoutProfile) -> LayoutProfile {

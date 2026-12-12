@@ -7,6 +7,18 @@ private func lifecycle(_ f: RestoreSchedulerFixture, center: NotificationCenter)
 }
 
 func runRestoreLifecycleTests(_ test: (String, () -> Bool) -> Void) {
+    test("Display snapshot — per-display begin callbacks share one capture") {
+        let gate = DisplaySnapshotGate()
+        guard let first = gate.begin() else { return false }
+        return gate.begin() == nil && gate.isCurrent(first)
+    }
+    test("Display snapshot — an ended transition invalidates queued and ongoing captures") {
+        let gate = DisplaySnapshotGate()
+        guard let queued = gate.begin(), gate.isCurrent(queued) else { return false }
+        gate.finish()
+        guard !gate.isCurrent(queued), let next = gate.begin() else { return false }
+        return !gate.isCurrent(queued) && gate.isCurrent(next)
+    }
     test("Restore lifecycle — restart schedules restoration without a display change") {
         let f = RestoreSchedulerFixture(), center = NotificationCenter()
         let lifecycle = lifecycle(f, center: center)
@@ -117,5 +129,83 @@ func runRestoreLifecycleTests(_ test: (String, () -> Bool) -> Void) {
         center.post(name: NSWorkspace.didWakeNotification, object: nil)
         f.jobs.forEach { $0.action() }
         return f.jobs.count == 6 && f.restores == 0 && f.jobs.allSatisfy(\.cancelled)
+    }
+
+    test("Issue #2 — wake and reconnect 3 → 1 → 2 → 3 discard even matching stale startup retries") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        let lifecycle = lifecycle(f, center: center)
+        defer { lifecycle.shutdown() }
+        let docked = "built-in|external-A|external-B"
+        f.signature = docked
+        lifecycle.start(isFirstLaunch: false)
+        guard f.jobs.count == 3 else { return false }
+        f.uptime = 102.5
+        f.jobs[0].action()
+        guard f.restores == 1, f.attempts.first?.trigger == .startup else { return false }
+
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        f.signature = "built-in"
+        lifecycle.displayDidChange(signature: f.signature)
+        guard f.jobs.count == 3, f.jobs.allSatisfy(\.cancelled) else { return false }
+
+        f.uptime = 106
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        guard f.jobs.count == 6 else { return false }
+        f.uptime = 106.5
+        f.signature = "built-in|external-A"
+        lifecycle.displayDidChange(signature: f.signature)
+        guard f.jobs.count == 9 else { return false }
+        f.uptime = 107
+        f.signature = docked
+        lifecycle.displayDidChange(signature: f.signature)
+        guard f.jobs.count == 12, f.jobs.prefix(9).allSatisfy(\.cancelled) else { return false }
+
+        // Simulate a stalled main queue, including cancelled callbacks that were
+        // already handed off. The startup signature now matches the live one.
+        f.uptime = 124
+        f.jobs.dropFirst().forEach { $0.action() }
+        return f.restores == 2 && f.attempts.map(\.number) == [1, 3]
+            && f.attempts.last?.trigger == .displayChange
+            && f.attempts.last?.elapsed == 17
+            && f.attempts.allSatisfy { $0.scheduledSignature == docked && $0.currentSignature == docked }
+    }
+
+    test("Issue #2 — wake without Accessibility defers retries until the latest grant after reconnect") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        let lifecycle = lifecycle(f, center: center)
+        defer { lifecycle.shutdown() }
+        f.trusted = false
+        f.signature = "built-in"
+        lifecycle.start(isFirstLaunch: false)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        f.signature = "built-in|external-A"
+        lifecycle.displayDidChange(signature: f.signature)
+        guard f.jobs.isEmpty else { return false }
+        f.trusted = true
+        lifecycle.accessibilityDidChange(trusted: true)
+        guard f.jobs.count == 3 else { return false }
+        f.uptime = 101
+        f.trusted = false
+        lifecycle.accessibilityDidChange(trusted: false)
+        f.signature = "built-in|external-A|external-B"
+        lifecycle.displayDidChange(signature: f.signature)
+        guard f.jobs.count == 3, f.jobs.allSatisfy(\.cancelled) else { return false }
+        f.uptime = 117
+        f.jobs.forEach { $0.action() }
+        guard f.restores == 0, f.attempts.isEmpty else { return false }
+
+        f.trusted = true
+        lifecycle.accessibilityDidChange(trusted: true)
+        guard f.jobs.count == 6 else { return false }
+        for job in f.jobs.suffix(3) {
+            f.uptime = 117 + job.delay
+            job.action()
+        }
+        return f.restores == 3 && f.attempts.map(\.elapsed) == [2.5, 6, 14]
+            && f.attempts.allSatisfy {
+                $0.trigger == .accessibilityGranted && $0.scheduledSignature == f.signature
+                    && $0.currentSignature == f.signature
+            }
     }
 }

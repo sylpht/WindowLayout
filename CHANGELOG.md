@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3-rc.4] — 2026-12-12
+
+Diagnostic candidate for [issue #2](https://github.com/sylpht/WindowLayout/issues/2),
+app 1.1.3, build 14. Live verification with two external monitors remains open.
+
+### Added
+- Preview a layout and select which windows to restore.
+- Inspect save and restore results, copy diagnostics and review a GitHub bug report.
+- Check for signed stable updates and manage the backup of the previous installation.
+
+### Changed
+- Space out overdue restore retries and discard obsolete attempts after display changes.
+- Check Accessibility on return to the app and show the running build in diagnostics.
+- Switch from RC3's ad-hoc signature to a local self-signed certificate. macOS may
+  require renewed Accessibility access. This build has no Apple notarization.
+
 ## [1.1.3-rc.3] — 2026-10-04
 
 Diagnostic candidate `v1.1.3-rc.3` (app 1.1.3, build 7) for

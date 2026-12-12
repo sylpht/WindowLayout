@@ -25,6 +25,19 @@ func locked(_ url: URL, _ body: () throws -> Bool) throws -> Bool {
 }
 func names(_ p: [LayoutProfile]) -> Set<String> { Set(p.map(\.name)) }
 
+check("stale instance reloads instead of overwriting another instance's profiles") {
+    let url = file("stale")
+    let original = fixture("original"), firstSave = fixture("first"), secondSave = fixture("second")
+    try ProfileFileStore.write([original], to: url, pretty: true)
+    let first = LayoutManager(storageURL: url)
+    let second = LayoutManager(storageURL: url)
+    guard first.addProfile(firstSave), !second.addProfile(secondSave),
+          case .changedOnDisk? = second.lastStorageError as? ProfileFileStore.StoreError else { return false }
+    let afterConflict = try ProfileFileStore.read(from: url) ?? []
+    guard names(afterConflict) == ["original", "first"], names(second.allProfiles) == names(afterConflict),
+          second.addProfile(secondSave) else { return false }
+    return try names(ProfileFileStore.read(from: url) ?? []) == ["original", "first", "second"]
+}
 check("failed creation leaves no memory-only profile") {
     let parent = root.appendingPathComponent("blocked")
     try Data("file, not directory".utf8).write(to: parent)

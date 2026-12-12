@@ -20,6 +20,7 @@ class LayoutManager {
     private var initialReadError: Error?
     private(set) var lastStorageError: Error?
     private(set) var lastSyncError: Error?
+    private(set) var lastOperationReport: LayoutOperationReport?
 
     init(storageURL: URL, sync: iCloudSync? = nil) {
         self.storageURL = storageURL
@@ -60,19 +61,35 @@ class LayoutManager {
 
     @discardableResult
     func saveCurrentLayout(name: String) -> LayoutProfile? {
+        lastOperationReport = nil
         lastStorageError = initialReadError
-        guard initialReadError == nil else { return nil }
+        guard initialReadError == nil else {
+            lastOperationReport = LayoutOperationReport(action: .save, outcome: .blocked(.storage))
+            return nil
+        }
+        guard AXIsProcessTrusted() else {
+            ErrorReporter.shared.record(.accessibilityDenied)
+            lastOperationReport = LayoutOperationReport(action: .save, outcome: .blocked(.accessibilityDenied))
+            return nil
+        }
         let screenObjects = NSScreen.screens
         let config = DisplayConfiguration.current(screens: screenObjects)
         let displays = DisplayConfiguration.placementScreens(screens: screenObjects)
         let screens = displays.appKitFrames
-        guard !screens.isEmpty else { return nil }
+        guard !screens.isEmpty else {
+            lastOperationReport = LayoutOperationReport(action: .save, outcome: .blocked(.noDisplays))
+            return nil
+        }
 
-        let windows = captureWindows(displays: displays)
+        let capture = captureWindows(displays: displays)
+        let windows = capture.windows
+        if capture.hadAXFailure { ErrorReporter.shared.record(.saveAXFailed) }
         // Refuse to save empty layouts — the user would later "restore" it and nothing
         // happens, with no clue why. Returning nil lets the caller surface a useful error.
         guard !windows.isEmpty else {
+            ErrorReporter.shared.record(.saveNoWindows)
             Log.warn("saveCurrentLayout: refusing to save empty layout '\(name)' — captureWindows returned 0 windows (AX denied or all apps excluded?)")
+            lastOperationReport = LayoutOperationReport(action: .save, outcome: .blocked(.noWindows))
             return nil
         }
         let profile = LayoutProfile(
@@ -86,14 +103,26 @@ class LayoutManager {
             placementVersion: DisplayPlacement.currentVersion,
             displayIdentities: displays.identities
         )
-        guard commit(profiles + [profile]) else { return nil }
+        guard commit(profiles + [profile]) else {
+            lastOperationReport = LayoutOperationReport(action: .save, outcome: .blocked(.storage))
+            return nil
+        }
+        lastOperationReport = LayoutOperationReport(
+            action: .save,
+            outcome: .saved(windows: windows.count, applications: Set(windows.map(\.bundleID)).count,
+                            skipped: capture.skipped)
+        )
         Log.info("Saved layout '\(name)' — \(windows.count) windows, signature \(config.signature)")
         return profile
     }
 
     /// Captures current state to a hidden auto-snapshot for the active display signature.
     /// Used as a safety net when the user forgets to save before disconnecting.
-    func captureAutoSnapshot() {
+    func captureAutoSnapshot(expectedSignature: String, isCurrent: () -> Bool) {
+        guard isCurrent() else {
+            Log.info("captureAutoSnapshot skipped: display transition already finished")
+            return
+        }
         // When Stage Manager is on it parks inactive-app windows in an off-screen sidebar
         // strip; capturing those positions would save garbage that, on restore, would
         // place windows at the SM-parked locations. Skip silently — user-saved layouts
@@ -106,10 +135,17 @@ class LayoutManager {
         let config = DisplayConfiguration.current(screens: screenObjects)
         let displays = DisplayConfiguration.placementScreens(screens: screenObjects)
         let screens = displays.appKitFrames
-        guard !screens.isEmpty else { return }
+        guard !screens.isEmpty, config.signature == expectedSignature else { return }
 
-        let windows = captureWindows(displays: displays)
+        let windows = captureWindows(displays: displays).windows
         guard !windows.isEmpty else { return }
+        let latestScreens = NSScreen.screens
+        let latest = DisplayConfiguration.placementScreens(screens: latestScreens)
+        guard isCurrent(), latest.appKitFrames == screens, latest.identities == displays.identities,
+              DisplayConfiguration.current(screens: latestScreens).signature == expectedSignature else {
+            Log.info("captureAutoSnapshot discarded: displays changed during capture")
+            return
+        }
 
         let sigs = Set(config.matchingSignatures)
         var candidate = profiles
@@ -154,13 +190,37 @@ class LayoutManager {
 
     func restoreLayout(id: UUID) {
         NotificationCenter.default.post(name: Self.willRestoreManuallyNotification, object: nil)
+        lastOperationReport = nil
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
         guard let profile = profile(id: id) else {
             Log.info("restoreLayout skipped: profile not found")
+            lastOperationReport = LayoutOperationReport(
+                action: .restore, outcome: .blocked(initialReadError == nil ? .profileUnavailable : .storage)
+            )
             return
         }
-        apply(profile: profile)
+        apply(profile: profile, action: .restore)
+    }
+
+    /// Returns false for an empty selection: no restore, diagnostics change, or
+    /// cancellation of scheduled auto work. Closing the preview never calls this.
+    @discardableResult
+    func restoreSelection(_ selection: PreviewSelection) -> Bool {
+        guard !selection.selectedIndices.isEmpty else { return false }
+        lastOperationReport = nil
+        lastApplyMovedWindows = false
+        lastPlacementUnresolvedCount = 0
+        guard let current = profile(id: selection.profile.id),
+              Self.sameContent([current], [selection.profile]) else {
+            Log.info("restoreSelection skipped: saved layout changed or was removed; reopen preview")
+            lastOperationReport = LayoutOperationReport(action: .restore, outcome: .blocked(.profileUnavailable))
+            return true
+        }
+        NotificationCenter.default.post(name: Self.willRestoreManuallyNotification, object: nil)
+        Log.info("manualRestore selection: selected=\(selection.selectedIndices.count) saved=\(current.windows.count)")
+        apply(profile: current, action: .restore, selectedIndices: selection.selectedIndices)
+        return true
     }
 
     static let willRestoreManuallyNotification = Notification.Name("WindowLayoutWillRestoreManually")
@@ -168,27 +228,32 @@ class LayoutManager {
     /// The hotkey is an explicit request, just like selecting a saved layout in the menu.
     func restoreMostRecentLayout() {
         NotificationCenter.default.post(name: Self.willRestoreManuallyNotification, object: nil)
+        lastOperationReport = nil
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
-        restoreForCurrentSetup(action: "manualRestore")
+        restoreForCurrentSetup(action: .restore)
     }
 
     /// Restore the best match for the current display configuration:
     /// most-recent user-saved profile first, auto-snapshot as fallback.
     func autoRestore() {
+        lastOperationReport = nil
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
         // Stage Manager auto-arranges windows; restoring positions on top of it just
         // gets clobbered. Skip — user can still manually trigger restore from the menu.
         if WindowEnvironment.isStageManagerActive {
             Log.info("autoRestore skipped: Stage Manager is active")
+            lastOperationReport = LayoutOperationReport(action: .autoRestore, outcome: .blocked(.stageManager))
             return
         }
-        restoreForCurrentSetup(action: "autoRestore")
+        restoreForCurrentSetup(action: .autoRestore)
     }
 
-    private func restoreForCurrentSetup(action: String) {
-        let sigs = Set(DisplayConfiguration.current().matchingSignatures)
+    private func restoreForCurrentSetup(action: LayoutOperationReport.Action) {
+        let screenObjects = NSScreen.screens
+        let sigs = Set(DisplayConfiguration.current(screens: screenObjects).matchingSignatures)
+        let logAction = action == .autoRestore ? "autoRestore" : "manualRestore"
         // Filter tombstones — a deleted profile would otherwise out-rank a real one
         // (more recent capturedAt) and silently make autoRestore a no-op.
         // matchingSignatures includes both v1.1+ canonical and v1.0 legacy formats.
@@ -199,10 +264,13 @@ class LayoutManager {
         let autoSnapshot = forSetup.first { $0.isAutoSnapshot == true }
         if let p = userSaved.first ?? autoSnapshot {
             let kind = p.isAutoSnapshot == true ? "auto-snapshot" : "user profile"
-            Log.info("\(action) using \(kind) '\(p.name)' (\(p.windows.count) windows)")
-            apply(profile: p)
+            Log.info("\(logAction) using \(kind) '\(p.name)' (\(p.windows.count) windows)")
+            apply(profile: p, action: action)
         } else {
-            Log.info("\(action): no profile for current display setup (\(sigs.first ?? "?"))")
+            Log.info("\(logAction): no profile for current display setup (\(sigs.first ?? "?"))")
+            let blocker: LayoutOperationReport.Blocker = initialReadError != nil ? .storage
+                : (screenObjects.isEmpty ? .noDisplays : .profileUnavailable)
+            lastOperationReport = LayoutOperationReport(action: action, outcome: .blocked(blocker))
         }
     }
 
@@ -266,7 +334,16 @@ class LayoutManager {
         UserDefaults.standard.bool(forKey: Self.privacyHideTitlesPrefKey)
     }
 
-    private func captureWindows(displays: DisplayLayout) -> [WindowSnapshot] {
+    private struct CaptureResult {
+        let windows: [WindowSnapshot]
+        let available: Int
+        let hadAXFailure: Bool
+
+        /// Only windows AX actually enumerated can be counted as skipped.
+        var skipped: Int { available - windows.count }
+    }
+
+    private func captureWindows(displays: DisplayLayout) -> CaptureResult {
         let screens = displays.axFrames
         Log.info("capture screens: \(DisplayConfiguration.diagnosticScreens(displays: displays))")
         let excluded = excludedBundleIDs
@@ -312,7 +389,8 @@ class LayoutManager {
         let capturedByApp = Dictionary(grouping: result, by: \.bundleID)
             .map { "\($0.key):\($0.value.count)" }.sorted().joined(separator: ",")
         Log.info("captureWindows: axTrusted=\(AXIsProcessTrusted()) regularApps=\(regularApps) excludedApps=\(excludedApps) missingBundleID=\(missingBundleID) axFailures=\(axFailures) available=\(available) minimized=\(minimized) fullscreen=\(fullscreen) unreadableFrames=\(unreadableFrames) tooSmall=\(tooSmall) outsideScreens=\(outsideScreens) captured=\(result.count) byApp=[\(capturedByApp)]")
-        return result
+        return CaptureResult(windows: result, available: available,
+                             hadAXFailure: axFailures > 0 || unreadableFrames > 0)
     }
 
     // MARK: - Apply
@@ -325,13 +403,16 @@ class LayoutManager {
     /// Saved windows consumed by matching but skipped because their display could not be resolved.
     private(set) var lastPlacementUnresolvedCount = 0
 
-    private func apply(profile: LayoutProfile) {
+    private func apply(profile: LayoutProfile, action: LayoutOperationReport.Action,
+                       selectedIndices: IndexSet? = nil) {
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
         // Restoring requires AX. Without it AXUIElement* calls silently fail, the windows
         // don't move, but the caller flashes success — misleading. Bail explicitly.
         guard AXIsProcessTrusted() else {
+            ErrorReporter.shared.record(.accessibilityDenied)
             Log.warn("apply: skipped — Accessibility permission not granted")
+            lastOperationReport = LayoutOperationReport(action: action, outcome: .blocked(.accessibilityDenied))
             return
         }
         let displays = DisplayConfiguration.placementScreens()
@@ -339,19 +420,24 @@ class LayoutManager {
         Log.info("apply screens: \(DisplayConfiguration.diagnosticScreens(displays: displays))")
         guard !currentScreens.isEmpty else {
             Log.warn("apply: skipped — no screens available")
+            lastOperationReport = LayoutOperationReport(action: action, outcome: .blocked(.noDisplays))
             return
         }
+        let selected = selectedIndices ?? IndexSet(integersIn: profile.windows.indices)
+        let selectedWindows = selected.map { profile.windows[$0] }
+        var operationCounts = RestoreOperationCounts(saved: selected.count)
+        var hadAXFailure = false
         let excluded = excludedBundleIDs
         let runningApps = NSWorkspace.shared.runningApplications
         let regularApps = runningApps.filter { $0.activationPolicy == .regular }
         let regularBundleIDs = Set(regularApps.compactMap(\.bundleIdentifier))
-        let savedByApp = Dictionary(grouping: profile.windows, by: \.bundleID)
+        let savedByApp = Dictionary(grouping: selectedWindows, by: \.bundleID)
         if profile.placementVersion == nil {
             Log.info("apply: legacy profile has no physical display identities; restoring only matching screen geometry; resave recommended")
         }
         var pool = SnapshotMatchPool(snapshots: profile.windows)
         var countsByApp = savedByApp.mapValues { RestoreAppCounts(saved: $0.count) }
-        Log.info("apply: saved=\(profile.windows.count) apps=\(savedByApp.count) screens=\(currentScreens.count)")
+        Log.info("apply: saved=\(selected.count) profileWindows=\(profile.windows.count) apps=\(savedByApp.count) screens=\(currentScreens.count)")
         for bid in savedByApp.keys.sorted() {
             let status: String?
             if excluded.contains(bid) {
@@ -378,18 +464,21 @@ class LayoutManager {
                 if isFullscreen(window) { return .fullscreen }
                 return .eligible(title: axTitle(of: window))
             }
-            let matches = pool.matchProcess(bundleID: bid, windows: candidates)
+            let matches = pool.matchProcessIndexed(bundleID: bid, windows: candidates)
             guard let windows = enumeration.windows else {
+                if pool.remainingCount(for: bid, selectedIndices: selected) > 0 { hadAXFailure = true }
                 counts.axWindowFailures += 1
-                Log.warn("apply app=\(bid) pid=\(app.processIdentifier): status=axWindowsUnavailable code=\(enumeration.error.rawValue) invalidValue=\(enumeration.error == .success) sharedRemainingSaved=\(pool.remainingCount(for: bid))")
+                Log.warn("apply app=\(bid) pid=\(app.processIdentifier): status=axWindowsUnavailable code=\(enumeration.error.rawValue) invalidValue=\(enumeration.error == .success) sharedRemainingSaved=\(pool.remainingCount(for: bid, selectedIndices: selected))")
                 continue
             }
             counts.available += windows.count
             for (windowIndex, pair) in zip(windows, matches).enumerated() {
                 let (window, match) = pair
                 let s: WindowSnapshot
-                switch match {
-                case .matched(let snapshot): s = snapshot
+                switch match.match {
+                case .matched(let snapshot):
+                    guard let index = match.snapshotIndex, selected.contains(index) else { continue }
+                    s = snapshot
                 case .minimized: counts.minimized += 1; continue
                 case .fullscreen: counts.fullscreen += 1; continue
                 case .titleMismatch: counts.titleMismatch += 1; continue
@@ -401,11 +490,18 @@ class LayoutManager {
                 case .failure(let reason):
                     counts.placementUnresolved += 1
                     lastPlacementUnresolvedCount += 1
+                    operationCounts.placementUnresolved += 1
                     Log.warn("apply app=\(bid) pid=\(app.processIdentifier) windowIndex=\(windowIndex): placementUnresolved=\(reason.rawValue) savedScreenIndex=\(s.screenIndex)")
                     continue
                 }
                 let outcome = setFrame(of: window, to: placement.frame)
+                // Successful setters can precede an app's frame update. Only an
+                // actual AX write failure with an unconfirmed target is reported.
+                if outcome.setterFailed && outcome.immediateTargetMatch != true {
+                    hadAXFailure = true
+                }
                 counts.record(outcome)
+                operationCounts.record(outcome)
                 if outcome.immediateChanged == true { lastApplyMovedWindows = true }
                 Log.info("apply app=\(bid) pid=\(app.processIdentifier) windowIndex=\(windowIndex) savedScreenIndex=\(s.screenIndex) targetScreenIndex=\(placement.screenIndex) placement=\(placement.method): \(outcome.logDescription)")
             }
@@ -413,10 +509,20 @@ class LayoutManager {
         // Saved/remaining totals belong to the bundle, not to each running process.
         for bid in countsByApp.keys.sorted() {
             if let counts = countsByApp[bid] {
-                Log.info("apply app=\(bid) scope=bundle: \(counts.logDescription(unconsumedSaved: pool.remainingCount(for: bid)))")
+                Log.info("apply app=\(bid) scope=bundle: \(counts.logDescription(unconsumedSaved: pool.remainingCount(for: bid, selectedIndices: selected)))")
             }
         }
         Log.info("apply complete: immediateFrameChangeObserved=\(lastApplyMovedWindows) placementUnresolved=\(lastPlacementUnresolvedCount)")
+        if !operationCounts.allAtTarget {
+            if hadAXFailure { ErrorReporter.shared.record(.restoreAXFailed) }
+            if hadAXFailure || (action != .autoRestore && lastPlacementUnresolvedCount > 0) {
+                ErrorReporter.shared.record(.restoreIncomplete)
+            }
+        }
+        lastOperationReport = LayoutOperationReport(
+            action: action,
+            outcome: selectedWindows.isEmpty ? .blocked(.noWindows) : .restored(operationCounts)
+        )
     }
 
     // MARK: - AX helpers
@@ -479,18 +585,40 @@ class LayoutManager {
 
     @discardableResult
     private func commit(_ candidate: [LayoutProfile], syncAfterCommit: Bool = true) -> Bool {
+        var refreshedProfiles: [LayoutProfile]?
+        var readingProfiles = false
         do {
             if let initialReadError { throw initialReadError }
-            // Preserve a file that became unreadable while the app was running, too.
-            _ = try ProfileFileStore.read(from: storageURL)
-            try ProfileFileStore.write(candidate, to: storageURL, pretty: true)
+            try ProfileFileStore.withExclusiveAccess(to: storageURL) {
+                readingProfiles = true
+                let persisted = try ProfileFileStore.read(from: storageURL) ?? []
+                readingProfiles = false
+                guard Self.sameContent(profiles, persisted) else {
+                    refreshedProfiles = persisted
+                    throw ProfileFileStore.StoreError.changedOnDisk
+                }
+                try ProfileFileStore.write(candidate, to: storageURL, pretty: true)
+            }
             profiles = candidate
             lastStorageError = nil
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
             if syncAfterCommit { enqueueSync(candidate) }
             return true
         } catch {
+            // A stale instance is refreshed for a retry; it is not a failed disk
+            // write. An initial read error was already recorded when loading.
+            if initialReadError == nil,
+               case .changedOnDisk? = error as? ProfileFileStore.StoreError {
+                // Expected optimistic-concurrency conflict.
+            } else if initialReadError == nil {
+                if readingProfiles { ErrorReporter.shared.record(.profileReadFailed) }
+                else { ErrorReporter.shared.record(.profileWriteFailed) }
+            }
             lastStorageError = error
+            if let refreshedProfiles {
+                profiles = refreshedProfiles
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+            }
             Log.error("Local profile persistence failed: \(error)")
             NotificationCenter.default.post(name: Self.didEncounterErrorNotification, object: nil)
             return false
@@ -518,6 +646,11 @@ class LayoutManager {
     }
 
     private func recordSyncError(_ error: Error) {
+        if case .superseded? = error as? iCloudSync.SyncError {
+            // Changing sync settings deliberately cancels in-flight operations.
+        } else {
+            ErrorReporter.shared.record(.syncFailed)
+        }
         lastSyncError = error
         Log.error("Profile sync failed: \(error)")
         NotificationCenter.default.post(name: Self.didEncounterErrorNotification, object: nil)
@@ -537,6 +670,7 @@ class LayoutManager {
             profiles = try ProfileFileStore.read(from: storageURL) ?? []
             return true
         } catch {
+            ErrorReporter.shared.record(.profileReadFailed)
             initialReadError = error
             lastStorageError = error
             Log.error("Local profile load failed; preserving original file: \(error)")

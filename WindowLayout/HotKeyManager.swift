@@ -21,7 +21,10 @@ final class HotKeyManager {
     /// `modifiers` combines `cmdKey`, `shiftKey`, `optionKey`, `controlKey`.
     @discardableResult
     func register(keyCode: UInt32, modifiers: UInt32, handler: @escaping () -> Void) -> UInt32 {
-        installEventHandlerIfNeeded()
+        guard installEventHandlerIfNeeded() else {
+            ErrorReporter.shared.record(.hotkeyFailed)
+            return 0
+        }
 
         let id = nextID
         nextID += 1
@@ -33,6 +36,7 @@ final class HotKeyManager {
             GetApplicationEventTarget(), 0, &ref
         )
         guard status == noErr, let ref else {
+            ErrorReporter.shared.record(.hotkeyFailed)
             // Most common: another app already owns this combo (status -9878 = eventHotKeyExistsErr).
             Log.error("RegisterEventHotKey failed (status=\(status)) for keyCode=\(keyCode) modifiers=\(modifiers) — likely already taken by another app")
             return 0
@@ -51,16 +55,15 @@ final class HotKeyManager {
         handlers.removeValue(forKey: id)
     }
 
-    private func installEventHandlerIfNeeded() {
-        guard !eventHandlerInstalled else { return }
-        eventHandlerInstalled = true
+    private func installEventHandlerIfNeeded() -> Bool {
+        guard !eventHandlerInstalled else { return true }
 
         var spec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
 
-        InstallEventHandler(
+        let status = InstallEventHandler(
             GetApplicationEventTarget(),
             { (_, event, userData) -> OSStatus in
                 guard let event, let userData else { return OSStatus(eventNotHandledErr) }
@@ -87,6 +90,8 @@ final class HotKeyManager {
             Unmanaged.passUnretained(self).toOpaque(),
             nil
         )
+        eventHandlerInstalled = status == noErr
+        return eventHandlerInstalled
     }
 
     private func fourCharCode(_ s: String) -> OSType {

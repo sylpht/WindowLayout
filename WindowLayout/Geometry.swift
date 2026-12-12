@@ -37,6 +37,27 @@ enum Geometry {
         )
     }
 
+    /// Test actual screen coverage, not the bounding rectangle: gaps and empty
+    /// corners between displays must not count as usable space for a window.
+    static func isFullyCovered(_ frame: CGRect, by screens: [CGRect]) -> Bool {
+        guard frame.width > 0, frame.height > 0,
+              [frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy(\.isFinite) else { return false }
+        let intersections = screens.map { $0.intersection(frame) }.filter { !$0.isEmpty && !$0.isNull }
+        let edges = Array(Set([frame.minX, frame.maxX] + intersections.flatMap { [$0.minX, $0.maxX] })).sorted()
+        // Each vertical strip has a constant set of intersecting screen rectangles.
+        for (left, right) in zip(edges, edges.dropFirst()) {
+            let spans = intersections.filter { $0.minX <= left && $0.maxX >= right }.sorted { $0.minY < $1.minY }
+            var coveredY = frame.minY
+            for span in spans {
+                if span.minY > coveredY { return false }
+                coveredY = max(coveredY, span.maxY)
+                if coveredY >= frame.maxY { break }
+            }
+            if coveredY < frame.maxY { return false }
+        }
+        return true
+    }
+
     /// Clamp a frame so it stays at least `minVisible` pixels visible inside `screen`.
     /// Defends against capture-time normalized values >1 / <0 (e.g. screen layout was
     /// already broken at save time) producing an off-screen window on restore.
