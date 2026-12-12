@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="46" viewBox="0 0 236 46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-rendering="geometricPrecision">
+<rect width="236" height="46" rx="11" fill="#1158D2"/>
+<g fill="#fff" font-size="15" font-weight="600">
+<path d="M25 12.75v14m-6-6 6 6 6-6M16 28v2.25c0 1 .8 2 2 2h14c1 0 2-1 2-2V28" stroke="white" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<text x="110" y="28.2" text-anchor="middle">Download for Mac</text>
+<path d="M180 14v18" fill="none" stroke="#ffffff" opacity=".36"/>
+<text x="207" y="28" text-anchor="middle" font-weight="500" font-size="14">1.1.2</text>
+</g>
+</svg>

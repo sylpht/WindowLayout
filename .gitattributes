@@ -4,6 +4,7 @@
 # Binary files — never normalise.
 *.icns binary
 *.png binary
+*.gif binary
 *.jpg binary
 *.dmg binary
 *.p12 binary
