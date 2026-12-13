@@ -99,6 +99,9 @@ final class RestoreFramePlan {
                 immediate = window.read()
                 if let immediate {
                     pendingMove = needsMove || !Self.close(immediate.origin, window.target.origin)
+                } else {
+                    // Keep the delayed read after a successful resize even if AX was briefly unavailable.
+                    pendingMove = needsMove && sizeError == 0
                 }
             } else if needsMove && !deferMove {
                 move()
@@ -111,12 +114,13 @@ final class RestoreFramePlan {
         func moveIfUnchanged(_ allowMove: () -> Bool) {
             // A closed window, a user move or an unrelated resize invalidates
             // this step. Never re-enumerate and pick another window in its place.
-            guard let before, let immediate, let current = window.read(),
+            guard let before, let current = window.read(),
                   !Self.close(current.origin, window.target.origin) else { return }
             // Some apps enforce a minimum size or shift the anchor to stay
             // on-screen. Allow that exact post-resize frame if it stayed put.
             let settled = Self.close(current.origin, before.origin) && Self.close(current.size, window.target.size)
-            guard (settled || RestoreFrameResult.framesMatch(current, immediate)), allowMove() else { return }
+            let stable = immediate.map { RestoreFrameResult.framesMatch(current, $0) } ?? false
+            guard (settled || stable), allowMove() else { return }
             move()
         }
 

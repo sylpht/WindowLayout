@@ -252,8 +252,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let token = delegate.snapshotGate.begin() else { return }
             DispatchQueue.main.async {
-                LayoutManager.shared.cancelPendingRestore()
-                delegate.autoSnapshotBeforeChange(token: token)
+                delegate.snapshotGate.handleQueuedChange(token, cancelRestore: {
+                    LayoutManager.shared.cancelPendingRestore()
+                }, capture: {
+                    delegate.autoSnapshotBeforeChange(token: token)
+                })
             }
         }, ptr)
     }

@@ -72,6 +72,50 @@ func runRestoreFramePlanTests(_ test: (String, () -> Bool) -> Void) {
             && result.before == moved && result.after == saved && !result.setterFailed
     }
 
+    test("Frame plan — a transient post-resize read failure allows only a verified, safe move") {
+        enum Scenario: CaseIterable {
+            case settled, readFailedAgain, dragged, movedAway, closed, wrongSize, failedResize, cancelled
+        }
+        for scenario in Scenario.allCases {
+            let trial = FrameTrial()
+            var frame: CGRect? = moved
+            var reads = 0, moves = 0
+            let window = RestoreFramePlan.Window(target: saved, read: {
+                reads += 1
+                if reads == 2 || (scenario == .readFailedAgain && reads == 3) { return nil }
+                return frame
+            }, resize: { size in
+                frame?.size = size
+                return scenario == .failedResize ? -1 : 0
+            }, move: { point in
+                moves += 1
+                frame?.origin = point
+                return 0
+            })
+            trial.plan.start([window], isCurrent: { true }, allowDelayedMove: { scenario != .dragged },
+                             completion: { trial.reports.append($0) })
+            guard moves == 0 else { return false }
+            switch scenario {
+            case .movedAway: frame?.origin.x += 20
+            case .closed: frame = nil
+            case .wrongSize: frame?.size.width -= 20
+            case .cancelled: trial.plan.cancel()
+            default: break
+            }
+            trial.tick()
+            trial.tick()
+            if scenario == .settled {
+                guard moves == 1, frame == saved, trial.reports.first?.first?.verifiedTargetMatch == true else { return false }
+            } else if moves != 0 { return false }
+            if scenario == .readFailedAgain {
+                guard reads == 4, let result = trial.reports.first?.first,
+                      !result.positionAttempted, result.after == frame, result.verifiedTargetMatch == false else { return false }
+            }
+            guard trial.reports.count == (scenario == .cancelled ? 0 : 1), trial.jobs.isEmpty else { return false }
+        }
+        return true
+    }
+
     test("Frame plan — all windows share one delay per phase and one completion") {
         let trial = FrameTrial(), windows = (0..<12).map { _ in TrialWindow() }
         trial.start(windows)

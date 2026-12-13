@@ -126,4 +126,13 @@ final class DisplaySnapshotGate: @unchecked Sendable {
     func isCurrent(_ token: UInt) -> Bool {
         lock.withLock { active && generation == token }
     }
+
+    /// The main queue may deliver a begin callback after a newer restore has started.
+    /// Keep both actions outside the lock so display notifications can still invalidate the token.
+    func handleQueuedChange(_ token: UInt, cancelRestore: () -> Void, capture: () -> Void) {
+        guard isCurrent(token) else { return }
+        cancelRestore()
+        guard isCurrent(token) else { return }
+        capture()
+    }
 }

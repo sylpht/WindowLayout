@@ -94,6 +94,29 @@ func runRestoreLifecycleTests(_ test: (String, () -> Bool) -> Void) {
         guard !gate.isCurrent(queued), let next = gate.begin() else { return false }
         return !gate.isCurrent(queued) && gate.isCurrent(next)
     }
+    test("Display snapshot — finished and superseded callbacks leave a new restore alone") {
+        let gate = DisplaySnapshotGate()
+        var events: [String] = []
+        func deliver(_ token: UInt) {
+            gate.handleQueuedChange(token, cancelRestore: { events.append("cancel") },
+                                    capture: { events.append("capture") })
+        }
+        guard let stale = gate.begin() else { return false }
+        gate.finish()
+        deliver(stale)
+        guard events.isEmpty, let active = gate.begin() else { return false }
+        deliver(stale)
+        guard events.isEmpty else { return false }
+        deliver(active)
+        return events == ["cancel", "capture"]
+    }
+    test("Display snapshot — a transition ending during cancellation skips capture") {
+        let gate = DisplaySnapshotGate()
+        guard let token = gate.begin() else { return false }
+        var captured = false
+        gate.handleQueuedChange(token, cancelRestore: { gate.finish() }, capture: { captured = true })
+        return !gate.isCurrent(token) && !captured
+    }
     test("Restore lifecycle — restart schedules restoration without a display change") {
         let f = RestoreSchedulerFixture(), center = NotificationCenter()
         let lifecycle = lifecycle(f, center: center)
