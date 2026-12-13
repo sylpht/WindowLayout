@@ -5,7 +5,7 @@ the GitHub release tag are separate: app `1.1.3`, build `7` can be distributed a
 `v1.1.3-rc.3`. The builder requires an explicit `--tag`; it never infers a stable
 release from `Info.plist`.
 
-Candidates through `v1.1.3-rc.4` have already been published. Use a new tag
+Candidates through `v1.1.3-rc.5` have already been published. Use a new tag
 and build number for their successor. Preserve existing tags and release assets.
 
 Keep the signing identifier `com.windowlayout.app` on both distribution paths.
@@ -64,12 +64,20 @@ tests or CI is not a substitute for confirming live restoration.
 
 ```bash
 plutil -replace CFBundleShortVersionString -string "1.1.3" WindowLayout/Info.plist
-plutil -replace CFBundleVersion -string "23" WindowLayout/Info.plist
+plutil -replace CFBundleVersion -string "25" WindowLayout/Info.plist
 ```
 
-RC5 uses tag `v1.1.3-rc.5` and build 23. Check the build number in the
-packaged app before testing an upgrade. In Settings, verify that only
-selecting the name in “Designed by sylpht” opens the GitHub profile.
+RC6 uses tag `v1.1.3-rc.6` and build 25. Build 24 was a local test build.
+Use the verified RC5 image (build 23) as the public upgrade reference.
+Also check that the installer offers to replace build 24, if available.
+
+On the packaged build, enable Stage Manager for the shortcut check. Press
+**⌘⇧⌥S** from another app, check the text and buttons on first appearance
+and choose **Cancel**. Repeat twice. Test saving and restoring a fresh
+layout with **⌘⇧⌥S** and **⌘⇧⌥R** using disposable windows. The next
+shortcut should wait for an open warning to close. Run the automatic
+multi-display checks separately with Stage Manager off.
+
 The numeric part of the tag must match `CFBundleShortVersionString`.
 Increment `CFBundleVersion` for every new distributed build.
 
@@ -81,13 +89,13 @@ Before publishing, date the matching `CHANGELOG.md` entry and prepare
 For a normal update, verify the previous official DMG checksum and mount the
 image read-only. Set `WL_PREVIOUS_APP` to the enclosed application. Use the
 existing signing identity and the same public update key. For the local
-certificate used by RC4, the following commands prepare the next candidate.
+certificate used by RC4 and RC5, the following commands prepare the next candidate.
 
 ```bash
 set -e
 ./run_tests.sh
 bash Tests/onboarding_permission.sh
-WL_RELEASE_TAG=v1.1.3-rc.5
+WL_RELEASE_TAG=v1.1.3-rc.6
 export WL_SIGN_IDENTITY="WindowLayout Local Release"
 unset WL_ERROR_REPORT_URL WL_UPDATE_TEST
 : "${WL_PREVIOUS_APP:?Set the path to the previous verified application}"
@@ -163,8 +171,10 @@ Also perform the existing-grant A-to-B update test above. Verification of issue
 ## 3. Commit, tag, push
 
 ```bash
-git add WindowLayout/Info.plist CHANGELOG.md release-notes.md
-git commit -m "Prepare v1.1.3-rc.5"
+git add WindowLayout/Info.plist WindowLayout/HotKeyManager.swift Tests/InterfaceTests.swift
+git add CHANGELOG.md release-notes.md RELEASE.md README.md README.ru.md README.zh-CN.md
+git add docs/guide.md docs/restore-diagnostics.md
+git commit -m "Prepare v1.1.3-rc.6"
 ```
 
 Push the change through a pull request. Wait for CI **and the repository's code
@@ -172,19 +182,19 @@ review** to finish before merging. Then tag the exact merged, tested source
 commit; verify that the packaged app was built from the same source tree.
 
 ```bash
-git tag -a v1.1.3-rc.5 -m "WindowLayout v1.1.3-rc.5" <tested-commit-sha>
-git push origin v1.1.3-rc.5
+git tag -a v1.1.3-rc.6 -m "WindowLayout v1.1.3-rc.6" <tested-commit-sha>
+git push origin v1.1.3-rc.6
 ```
 
 ## 4. GitHub Release
 
 ```bash
-gh release create v1.1.3-rc.5 release/WindowLayout.dmg release/SHA256SUMS \
+gh release create v1.1.3-rc.6 release/WindowLayout.dmg release/SHA256SUMS \
   --verify-tag --prerelease --latest=false \
-  --title "v1.1.3-rc.5" --notes-file release-notes.md
+  --title "v1.1.3-rc.6" --notes-file release-notes.md
 ```
 
-Use the command above for RC5 after approval. The example printed by the
+Use the command above for RC6 after approval. The example printed by the
 builder omits the checksum asset. Include both files and leave the stable
 feed, Homebrew cask and latest-release designation unchanged.
 
@@ -220,12 +230,12 @@ git push
 ## 6. Post-release sanity check
 
 ```bash
-gh release view v1.1.3-rc.5 --json isDraft,isPrerelease,tagName,assets
+gh release view v1.1.3-rc.6 --json isDraft,isPrerelease,tagName,assets
 RC_CHECK_DIR=$(mktemp -d /tmp/WindowLayout-rc-check.XXXXXX)
 curl -fL --output "$RC_CHECK_DIR/WindowLayout.dmg" \
-  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.5/WindowLayout.dmg
+  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.6/WindowLayout.dmg
 curl -fL --output "$RC_CHECK_DIR/SHA256SUMS" \
-  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.5/SHA256SUMS
+  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.6/SHA256SUMS
 (cd "$RC_CHECK_DIR" && shasum -a 256 -c SHA256SUMS)
 cmp release/WindowLayout.dmg "$RC_CHECK_DIR/WindowLayout.dmg"
 ```

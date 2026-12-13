@@ -55,6 +55,13 @@ final class HotKeyManager {
         handlers.removeValue(forKey: id)
     }
 
+    // Leave Carbon before running the shortcut. A handler can present a modal
+    // alert, which would hold a main-queue block until the alert closes.
+    // Default mode also keeps other shortcuts out of the nested modal loop.
+    static func enqueue(_ handler: @escaping () -> Void) {
+        RunLoop.main.perform(inModes: [.default]) { handler() }
+    }
+
     private func installEventHandlerIfNeeded() -> Bool {
         guard !eventHandlerInstalled else { return true }
 
@@ -82,7 +89,7 @@ final class HotKeyManager {
 
                 let mgr = Unmanaged<HotKeyManager>.fromOpaque(userData).takeUnretainedValue()
                 if let h = mgr.handlers[hotKeyID.id] {
-                    DispatchQueue.main.async { h() }
+                    HotKeyManager.enqueue(h)
                 }
                 return noErr
             },

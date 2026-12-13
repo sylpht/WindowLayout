@@ -4,14 +4,14 @@
 
 ## Which version do I have?
 
-**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 23)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
+**1.1.2** is the stable download. [1.1.3 RC5 (build 23)](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.5) is a public test release. The following test instructions target **1.1.3 RC6 (build 25)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
 
 ## Install a test release
 
-When RC5 appears in [Releases](https://github.com/sylpht/WindowLayout/releases), download `WindowLayout.dmg` and `SHA256SUMS` from the same RC5 entry.
+When RC6 appears in [Releases](https://github.com/sylpht/WindowLayout/releases), download `WindowLayout.dmg` and `SHA256SUMS` from the same RC6 entry.
 In the download folder, run `shasum -a 256 -c SHA256SUMS` and check that the disk image passes.
 Back up `~/Library/Application Support/WindowLayout/profiles.json` if it exists.
-RC4 and RC5 use the same local self-signed certificate. Both candidates and the stable DMG lack Apple notarization.
+RC4, RC5 and RC6 use the same local self-signed certificate. These candidates and the stable DMG lack Apple notarization.
 [Review Apple's guidance](https://support.apple.com/en-us/102445) before opening the app.
 Install the app in Applications, then grant [Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) only to a copy you trust.
 
@@ -35,10 +35,10 @@ one again. You can also drag the new app into Applications and confirm
 
 After **Replace and Open** or an in-app update that creates a backup, the
 **Last Update…** panel shows Accessibility status for the running copy.
-Its **More…** menu (**…** in RC5) can restore the previous build or move
+Its **More…** menu (**…** in RC5 and RC6) can restore the previous build or move
 its backup to the Trash. Both actions ask for confirmation.
 
-In RC5, **Help → Older App Backups…** can show verified older copies
+In RC5 and RC6, **Help → Older App Backups…** can show verified older copies
 in Finder. This leaves your current rollback copy in place. The app never
 launches or deletes a copy from this list.
 
@@ -49,9 +49,9 @@ when access is missing. In System Settings, grant access to the installed copy
 you trust. Reopen the menu to check for **Save New Layout…**. In RC4, you can
 also check **Help → Diagnostics…** for the running copy’s access status.
 
-### Accessibility recovery in RC5
+### Accessibility recovery in RC5 and RC6
 
-In RC5, choose **Set Up Accessibility…** from
+Choose **Set Up Accessibility…** from
 the menu bar. The same guide appears after an update if the running app
 lacks access. **Show in Finder** appears in the manual steps and after opening
 Settings to help locate that copy. If it is running from a
@@ -100,7 +100,7 @@ Use **⌘⇧⌥S** to save the current arrangement with an automatic name. Use *
 In **RC4**, open **Preview and Select Windows…**, choose a saved layout
 from the submenu, check the windows you want to move and click **Restore Selected**.
 
-### RC5 controls
+### RC5 and RC6 controls
 
 Open **Settings…** for language, launch at login,
 iCloud sync, title privacy, app exclusions and a list of global keyboard shortcuts.
@@ -122,6 +122,11 @@ WindowLayout does not save or restore Spaces membership.
 
 With Stage Manager active, automatic restoration pauses. Both the menu and
 the save shortcut ask for confirmation before saving.
+
+To check the RC6 warning, press **⌘⇧⌥S** with Stage Manager on. The text and
+buttons should appear immediately. Choose **Cancel** to leave your layouts
+unchanged. If the dialog looks blank, note the time and which app was in
+front. Taking a screenshot can change what you see. A description is enough.
 
 Hold a modifier while the menu is open to change the action on a saved layout.
 - Hold **⇧** → preview a specific layout
