@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://github.com/sylpht/WindowLayout/releases/download/v1.1.2/WindowLayout.dmg"><img src="docs/media/download-en.svg" alt="Download WindowLayout 1.1.2 for Mac (stable DMG)" width="202"></a>
   &nbsp;
-  <a href="https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4"><img src="docs/media/test-en.svg" alt="Test 1.1.3 RC4 (prerelease)" width="108"></a>
+  <a href="https://github.com/sylpht/WindowLayout/releases"><img src="docs/media/test-en.svg" alt="Browse WindowLayout test builds on GitHub" width="108"></a>
 </p>
 
 <p align="center">macOS 13+ &nbsp;·&nbsp; Apple silicon &amp; Intel &nbsp;·&nbsp; Free &amp; open source &nbsp;·&nbsp; <a href="LICENSE">MIT</a></p>
@@ -25,7 +25,7 @@
 2. **Allow access.** In **System Settings → Privacy & Security → Accessibility**, enable WindowLayout so it can read window positions and move windows.
 3. **Save and restore.** Place a browser and a note side by side. Click **Save New Layout…** in the menu bar and name it **Work**. Move the windows, then click **Work** to bring them back.
 
-The stable app and RC4 lack Apple notarization. Review [Apple’s guidance](https://support.apple.com/en-us/102445) if macOS blocks them. Only grant access to apps you trust.
+Apple has not notarized the stable app, RC4 or the RC5 test build. Review [Apple’s guidance](https://support.apple.com/en-us/102445) if macOS blocks them. Only grant access to apps you trust.
 
 <details>
 <summary>Install the stable version with Homebrew</summary>
@@ -41,7 +41,7 @@ To update later, run `brew upgrade --cask windowlayout`. macOS may ask you to gr
 <details>
 <summary>Why is macOS asking again after an update?</summary>
 
-Check that you launched the installed copy. After a change in signing identity, the switch can appear enabled while the running app still lacks access. In RC4, check **Help → Diagnostics…**. In the unreleased build 18, the guide below helps you locate the right copy. Confirm access in macOS yourself.
+Check that you launched the installed copy. After a change in signing identity, the switch can appear enabled while the running app still lacks access. In RC4 and later, check **Help → Diagnostics…**. In RC5, **Not listed?** helps you locate the running copy. Confirm access in macOS yourself.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/access-en-dark.png">
@@ -66,7 +66,7 @@ Save **Work** and **Calls** for the same displays. Switch between them by name. 
 | --- | --- |
 | [1.1.2 · Stable](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.2) | Named layouts, keyboard shortcuts and automatic restore on reconnect. Start here for everyday use. |
 | [1.1.3 RC4 · Build 14](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4) | Test selective restore, diagnostics and retries after wake or restart. Back up your layouts first. |
-| **Build 18 · In development** | Redesigned menu and settings, plus guided Accessibility recovery. No public download yet. |
+| [1.1.3 RC5 · Build 21](https://github.com/sylpht/WindowLayout/releases) | Once RC5 appears in Releases, back up your layouts and download it to test window positions and sizes after a restore. |
 
 ### Keep Mail where it is
 
@@ -98,6 +98,6 @@ In RC4 you can restore just the windows you select. Here, four windows will move
 
 ## Help test two external displays
 
-The animation above illustrates the workflow. The MacBook setup in [issue #2](https://github.com/sylpht/WindowLayout/issues/2) still needs confirmation. With RC4, first test a manual restore on the same visible desktop. Then reconnect your physical displays. [Follow the test steps](docs/restore-diagnostics.md) and share the build, macOS version and results. Remove personal details from logs.
+The animation above illustrates the workflow. We still need results from a MacBook with two external monitors for [issue #2](https://github.com/sylpht/WindowLayout/issues/2). With RC5, first move and resize windows on the current desktop and restore them manually. Then test sleep, restart and display reconnection separately. [Follow the test steps](docs/restore-diagnostics.md) and share the build, macOS version and results. Remove personal details from logs.
 
 [Report a bug](https://github.com/sylpht/WindowLayout/issues/new/choose) · [Build from source](docs/guide.md#development) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/sylpht/WindowLayout/actions/workflows/ci.yml)

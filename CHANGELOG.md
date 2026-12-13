@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3-rc.5] — prepared 2026-12-13
+
+Diagnostic candidate for [issue #2](https://github.com/sylpht/WindowLayout/issues/2),
+app 1.1.3, build 21. The local signature matches RC4. Apple notarization is
+unavailable. Live testing on two external displays is still needed.
+
 ### Added
 - Show an illustrated Accessibility guide when the running copy needs access.
   Find the active app in Finder, open System Settings and see when macOS grants

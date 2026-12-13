@@ -63,13 +63,13 @@ tests or CI is not a substitute for confirming live restoration.
 
 ```bash
 plutil -replace CFBundleShortVersionString -string "1.1.3" WindowLayout/Info.plist
-plutil -replace CFBundleVersion -string "20" WindowLayout/Info.plist
+plutil -replace CFBundleVersion -string "21" WindowLayout/Info.plist
 ```
 
-Choose a new tag such as `v1.1.3-rc.5` for the next candidate. Its numeric part must
-match `CFBundleShortVersionString`. Increment `CFBundleVersion` for every new
-distributed build, even when its numeric version is unchanged. Build 20 is a local
-test build. If the candidate differs from that build, increment its number again.
+RC5 uses tag `v1.1.3-rc.5` and build 21. Its optimized binary differs from
+local build 20, so the higher build number is needed for replacement.
+The numeric part of the tag must match `CFBundleShortVersionString`.
+Increment `CFBundleVersion` for every new distributed build.
 
 Before publishing, date the matching `CHANGELOG.md` entry and prepare
 `release-notes.md` with the changes, validation and unresolved limitations.
@@ -87,6 +87,7 @@ set -e
 bash Tests/onboarding_permission.sh
 WL_RELEASE_TAG=v1.1.3-rc.5
 export WL_SIGN_IDENTITY="WindowLayout Local Release"
+unset WL_ERROR_REPORT_URL WL_UPDATE_TEST
 : "${WL_PREVIOUS_APP:?Set the path to the previous verified application}"
 WL_UPDATE_PUBLIC_KEY=$(plutil -extract WLUpdatePublicKey raw -expect string "$WL_PREVIOUS_APP/Contents/Info.plist")
 export WL_UPDATE_PUBLIC_KEY
@@ -181,9 +182,9 @@ gh release create v1.1.3-rc.5 release/WindowLayout.dmg release/SHA256SUMS \
   --title "v1.1.3-rc.5" --notes-file release-notes.md
 ```
 
-The builder prints the base publish command using the complete supplied tag even
-if no Homebrew checkout exists. Include the checksum asset as shown above. For a
-stable tag the builder omits the prerelease flags.
+Use the command above for RC5 after approval. The example printed by the
+builder omits the checksum asset. Include both files and leave the stable
+feed, Homebrew cask and latest-release designation unchanged.
 
 ## 5. Stable releases only: publish the Homebrew update
 

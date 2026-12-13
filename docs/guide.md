@@ -4,14 +4,14 @@
 
 ## Which version do I have?
 
-**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. **1.1.3 (build 20)** is a local development build. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
+**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 21)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
 
 ## Install a test release
 
-Download `WindowLayout.dmg` and `SHA256SUMS` from the [same RC4 release](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4).
+When RC5 appears in [Releases](https://github.com/sylpht/WindowLayout/releases), download `WindowLayout.dmg` and `SHA256SUMS` from the same RC5 entry.
 In the download folder, run `shasum -a 256 -c SHA256SUMS` and check that the disk image passes.
 Back up `~/Library/Application Support/WindowLayout/profiles.json` if it exists.
-RC4 uses a local self-signed certificate. The stable DMG and RC4 lack Apple notarization.
+RC4 and RC5 use the same local self-signed certificate. Both candidates and the stable DMG lack Apple notarization.
 [Review Apple's guidance](https://support.apple.com/en-us/102445) before opening the app.
 Install the app in Applications, then grant [Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac) only to a copy you trust.
 
@@ -35,10 +35,10 @@ one again. You can also drag the new app into Applications and confirm
 
 After **Replace and Open** or an in-app update that creates a backup, the
 **Last Update…** panel shows Accessibility status for the running copy.
-Its **More…** menu (**…** in build 20) can restore the previous build or move
+Its **More…** menu (**…** in RC5) can restore the previous build or move
 its backup to the Trash. Both actions ask for confirmation.
 
-In build 20, **Help → Older App Backups…** can show verified older copies
+In RC5, **Help → Older App Backups…** can show verified older copies
 in Finder. This leaves your current rollback copy in place. The app never
 launches or deletes a copy from this list.
 
@@ -49,9 +49,9 @@ when access is missing. In System Settings, grant access to the installed copy
 you trust. Reopen the menu to check for **Save New Layout…**. In RC4, you can
 also check **Help → Diagnostics…** for the running copy’s access status.
 
-### Preview of the recovery guide in build 20
+### Accessibility recovery in RC5
 
-In build 20, choose **Set Up Accessibility…** from
+In RC5, choose **Set Up Accessibility…** from
 the menu bar. The same guide appears after an update if the running app
 lacks access. **Show in Finder** appears in the manual steps and after opening
 Settings to help locate that copy. If it is running from a
@@ -94,7 +94,7 @@ Use **⌘⇧⌥S** to save the current arrangement with an automatic name. Use *
 In **RC4**, open **Preview and Select Windows…**, choose a saved layout
 from the submenu, check the windows you want to move and click **Restore Selected**.
 
-### Build 20 preview
+### RC5 controls
 
 Open **Settings…** for language, launch at login,
 iCloud sync, title privacy, app exclusions and a list of global keyboard shortcuts.
