@@ -18,7 +18,7 @@ struct SettingsSnapshot {
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     enum Action {
         case launchAtLogin(Bool), hideTitles(Bool), sync(Bool), language(L.Lang)
-        case revealFolder, diagnostics, reviewLogin
+        case revealFolder, diagnostics, reviewLogin, openProfile(URL)
     }
 
     private let read: () -> SettingsSnapshot
@@ -228,18 +228,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let shortcuts = section(L.s("Сочетания клавиш", "Keyboard shortcuts", "键盘快捷键"), [keys])
         keys.heightAnchor.constraint(equalToConstant: 38).isActive = true
         let components = [header, general, layouts, shortcuts]
-        let body = stack(components, vertical: true, gap: 18)
+        let body = stack(components, vertical: true, gap: 14)
         body.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(body)
+
+        let author = ProfileLink()
+        let profileLabel = L.s("Профиль sylpht на GitHub", "sylpht’s GitHub profile", "sylpht 的 GitHub 个人主页")
+        configure(author, #selector(openProfile), profileLabel)
+        author.isBordered = false
+        author.toolTip = profileLabel
+        author.setAccessibilityRole(.link)
+        author.attributedTitle = NSAttributedString(string: "sylpht", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue
+        ])
+        let credit = stack([label("Designed by", 11, .regular, .secondaryLabelColor), author], gap: 1)
+        credit.alignment = .firstBaseline
+        credit.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(credit)
         NSLayoutConstraint.activate([
             body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             body.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            body.topAnchor.constraint(equalTo: root.topAnchor, constant: 14)
+            body.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            credit.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            credit.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 10)
         ])
         for component in components { component.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true }
     }
 
     @objc private func checkAccess() { send(.diagnostics) }
+    @objc private func openProfile() {
+        if let url = URL(string: "https://github.com/sylpht") { send(.openProfile(url)) }
+    }
     @objc private func reviewLogin() { send(.reviewLogin) }
     @objc private func loginChanged() { send(.launchAtLogin(login.state == .on)) }
     @objc private func privacyChanged() { send(.hideTitles(privacy.state == .on)) }
@@ -252,5 +273,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func chooseApps() {
         exclusions().popUp(positioning: nil, at: NSPoint(x: 0, y: exclude.bounds.minY - 4), in: exclude)
+    }
+}
+
+private final class ProfileLink: NSButton {
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
     }
 }

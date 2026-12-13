@@ -460,6 +460,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
             revealSyncFolder()
         case .diagnostics:
             showDiagnostics()
+        case .openProfile(let url):
+            NSWorkspace.shared.open(url)
         }
     }
 

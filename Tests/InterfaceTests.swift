@@ -124,15 +124,36 @@ func runInterfaceChecks(_ check: (Bool, String) -> Void) {
     settings.refresh()
     check(!sync.isEnabled && sync.state == .off && access.title != grantedLabel,
           "refresh reflects revoked access and prevents enabling unavailable sync")
+    let originalLanguage = L.userPreference
     for language in L.Lang.allCases {
+        L.userPreference = language
         state.language = language
         state.syncEnabled = true
         state.syncAvailable = true
         settings.refresh()
-        window.contentView?.layoutSubtreeIfNeeded()
+        guard let root = window.contentView,
+              let author = control("openProfile", in: root) as? NSButton,
+              let credit = author.superview as? NSStackView else {
+            check(false, "find the settings credit after changing language")
+            continue
+        }
+        root.layoutSubtreeIfNeeded()
+        let prefix = credit.arrangedSubviews.first as? NSTextField
+        check(prefix?.stringValue == "Designed by" && author.attributedTitle.string == "sylpht"
+              && author.toolTip?.contains("GitHub") == true && !author.isHiddenOrHasHiddenAncestor
+              && root.bounds.contains(credit.frame) && abs(credit.frame.midX - root.bounds.midX) < 1,
+              "settings credit stays visible and centered in \(language.rawValue)")
     }
+    L.userPreference = originalLanguage
     check(events.count == 1 && folder.window === window && !folder.isHidden && sync.isEnabled,
           "rebuilding settings keeps controls attached without firing callbacks")
+    if let root = window.contentView, let author = control("openProfile", in: root) as? NSButton {
+        author.performClick(nil)
+    }
+    if case .openProfile(let url)? = events.last {
+        check(events.count == 2 && url.absoluteString == "https://github.com/sylpht",
+              "only a click on the author requests the GitHub profile once")
+    } else { check(false, "author link requests the GitHub profile") }
     window.close()
 
     var trusted = true
