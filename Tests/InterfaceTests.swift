@@ -40,6 +40,28 @@ func runInterfaceChecks(_ check: (Bool, String) -> Void) {
           && stage.buttons[1].keyEquivalent != "\r" && stage.messageText.contains("Stage Manager"),
           "the shared Stage Manager confirmation defaults to cancellation")
 
+    // Model the loop entered by the Stage Manager alert without showing a
+    // window or registering real shortcuts. Work posted during the alert
+    // must run before the user closes it.
+    var hotkeyEvents: [String] = []
+    HotKeyManager.enqueue {
+        hotkeyEvents.append("open")
+        HotKeyManager.enqueue { hotkeyEvents.append("next") }
+        DispatchQueue.main.async { hotkeyEvents.append("update") }
+        let limit = Date(timeIntervalSinceNow: 0.5)
+        while !hotkeyEvents.contains("update") && Date() < limit {
+            if !RunLoop.main.run(mode: .modalPanel, before: limit) { break }
+        }
+        hotkeyEvents.append("close")
+    }
+    check(hotkeyEvents.isEmpty, "a shortcut returns from Carbon before presenting UI")
+    let limit = Date(timeIntervalSinceNow: 2)
+    while hotkeyEvents.count < 4 && Date() < limit {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check(hotkeyEvents == ["open", "update", "close", "next"],
+          "main queue updates run during confirmation and the next shortcut waits")
+
     let guideWindow = AccessGuideWindowController(
         isAccessibilityTrusted: { false },
         bundleURL: URL(fileURLWithPath: "/Applications/WindowLayout.app", isDirectory: true),

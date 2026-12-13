@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.1.3-rc.5] — prepared 2026-12-13
+## [1.1.3-rc.6] — prepared 2026-12-13
+
+WindowLayout 1.1.3, build 25. Please test the Stage Manager warning when
+saving with the keyboard. [Issue #2](https://github.com/sylpht/WindowLayout/issues/2)
+still needs verification on a MacBook with two external displays.
+
+### Fixed
+- Let the interface process queued updates while the Stage Manager warning
+  is open after **⌘⇧⌥S**. This addresses a delay that may explain reports
+  of a blank warning. The next shortcut waits until the dialog closes.
+
+## [1.1.3-rc.5] — 2026-12-13
 
 Diagnostic candidate for [issue #2](https://github.com/sylpht/WindowLayout/issues/2),
 app 1.1.3, build 23. The local signature matches RC4. Apple notarization is

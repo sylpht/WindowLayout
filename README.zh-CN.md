@@ -25,7 +25,7 @@
 2. **授权。** 前往 **系统设置 → 隐私与安全性 → 辅助功能**，开启 WindowLayout，允许它读取窗口位置并移动窗口。
 3. **保存并还原。** 将浏览器和“备忘录”窗口并排放好。在菜单栏中选取 **保存新布局…**，将布局命名为 **工作**。移动这两个窗口，然后在菜单中点按 **工作**，让窗口回到原位。
 
-稳定版、RC4 和 RC5 测试版本均未经 Apple 公证。如果 macOS 阻止打开应用，请先阅读 [Apple 的说明](https://support.apple.com/en-us/102445)。请只向你信任的应用授予此权限。
+稳定版 1.1.2 和 RC4 至 RC6 测试版本均未经 Apple 公证。如果 macOS 阻止打开应用，请先阅读 [Apple 的说明](https://support.apple.com/en-us/102445)。请只向你信任的应用授予此权限。
 
 <details>
 <summary>使用 Homebrew 安装稳定版</summary>
@@ -41,7 +41,7 @@ brew install --cask sylpht/tap/windowlayout
 <details>
 <summary>为什么更新后 macOS 再次要求授权？</summary>
 
-请确认你打开的是“应用程序”中的副本。签名发生变化后，即使开关已开启，当前运行的副本也可能没有权限。从 RC4 开始，可在“帮助”→“诊断…”中查看权限状态。如果列表中没有该应用，请在 RC5 中选择“列表中没有？”→“请求权限”，然后在 macOS 中确认授权。
+请确认你打开的是“应用程序”中的副本。签名发生变化后，即使开关已开启，当前运行的副本也可能没有权限。从 RC4 开始，可在“帮助”→“诊断…”中查看权限状态。如果列表中没有该应用，请在 RC5 或 RC6 中选择“列表中没有？”→“请求权限”，然后在 macOS 中确认授权。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/access-zh-dark.png">
@@ -66,7 +66,8 @@ brew install --cask sylpht/tap/windowlayout
 | --- | --- |
 | [1.1.2 · 稳定版](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.2) | 日常使用推荐此版本。支持为布局命名、使用键盘快捷键以及重新连接显示器时自动还原。 |
 | [1.1.3 RC4 · 构建版本 14](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4) | 可测试按需还原所选窗口、查看诊断信息，以及在唤醒或重启后重试还原。请先备份布局。 |
-| [1.1.3 RC5 · 构建版本 23](https://github.com/sylpht/WindowLayout/releases) | RC5 在 Releases 页面发布后，请先备份布局，再下载该版本，测试窗口的位置和大小能否恢复。 |
+| [1.1.3 RC5 · 构建版本 23](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.5) | 请先备份布局，再检查还原后窗口的位置和大小是否正确。 |
+| [1.1.3 RC6 · 构建版本 25](https://github.com/sylpht/WindowLayout/releases) | 此版本发布后，请按 **⌘⇧⌥S** 检查台前调度的提示是否立即显示。选择“取消”可保留原有布局。 |
 
 ### 让“邮件”窗口留在原位
 
@@ -98,6 +99,6 @@ brew install --cask sylpht/tap/windowlayout
 
 ## 帮忙测试两台外接显示器
 
-页首的动画是操作示意。我们还需要验证[问题 #2](https://github.com/sylpht/WindowLayout/issues/2) 中的使用场景，即一台 MacBook 连接两台外接显示器。测试 RC5 时，请先在当前桌面空间内移动窗口并调整大小，再手动还原布局。然后分别测试睡眠唤醒、重启应用以及重新连接显示器。请按照[测试步骤](docs/restore-diagnostics.md)操作，分享构建版本号、macOS 版本和测试结果。分享日志前，请删除个人信息。
+页首的动画是操作示意。我们还需要验证[问题 #2](https://github.com/sylpht/WindowLayout/issues/2) 中的使用场景，即一台 MacBook 连接两台外接显示器。测试 RC5 或 RC6 时，请先在当前桌面空间内移动窗口并调整大小，再手动还原布局。然后分别测试睡眠唤醒、重启应用以及重新连接显示器。请按照[测试步骤](docs/restore-diagnostics.md)操作，分享构建版本号、macOS 版本和测试结果。分享日志前，请删除个人信息。
 
 [报告问题](https://github.com/sylpht/WindowLayout/issues/new/choose) · [从源码构建](docs/guide.md#development) · [参与贡献](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [持续集成](https://github.com/sylpht/WindowLayout/actions/workflows/ci.yml)
