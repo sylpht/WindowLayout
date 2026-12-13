@@ -282,8 +282,8 @@ final class AccessGuide {
             if phase == .resetting {
                 switch completed {
                 case nil: phase = .busy
-                case true: phase = .waiting
-                case false:
+                case .some(true): phase = .waiting
+                case .some(false):
                     phase = .failed
                     showManual = true
                 }
@@ -366,9 +366,9 @@ final class AccessGuide {
             switch copiedPath {
             case nil:
                 firstStep = L.s("Сначала скопируй путь кнопкой внизу. ", "Copy the path with the button below. ", "先点按下方按钮拷贝路径。")
-            case false:
+            case .some(false):
                 firstStep = L.s("Выдели путь внизу и нажми ⌘C. ", "Select the path below and press ⌘C. ", "选中下方路径并按 ⌘C。")
-            case true:
+            case .some(true):
                 firstStep = ""
             }
             let instructions = firstStep + L.s(
@@ -421,8 +421,8 @@ final class AccessGuide {
             title.stringValue = L.s("Ждём разрешения", "Waiting for access", "等待授权")
         } else if adding {
             switch copiedPath {
-            case true: title.stringValue = L.s("Путь скопирован", "Path copied", "路径已拷贝")
-            case false: title.stringValue = L.s("Скопируй путь ниже вручную", "Copy the path below manually", "请手动拷贝下方路径")
+            case .some(true): title.stringValue = L.s("Путь скопирован", "Path copied", "路径已拷贝")
+            case .some(false): title.stringValue = L.s("Скопируй путь ниже вручную", "Copy the path below manually", "请手动拷贝下方路径")
             case nil: title.stringValue = L.s("Если WindowLayout нет в списке", "If WindowLayout isn’t listed", "如果列表中没有 WindowLayout")
             }
         } else if choosing {
