@@ -62,6 +62,77 @@ check("choosing second duplicate title leaves first live window untouched") {
           case .matched(let second) = matches[1].match else { return false }
     return second.frame.minX == 20
 }
+check("a missing duplicate blocks only the selected duplicate at its original profile index") {
+    let pool = SnapshotMatchPool(snapshots: [saved(), saved(title: "Report"), saved(), saved(bundle: "other.app")])
+    let blocked = pool.ambiguousSelection(bundleID: "fixture.app", processes: [
+        [.eligible(title: "Untitled"), .eligible(title: "Report")]
+    ], selectedIndices: IndexSet(integersIn: 1..<4))
+    return blocked == IndexSet(integer: 2)
+}
+check("an extra live window blocks a partial private selection") {
+    let pool = SnapshotMatchPool(snapshots: [saved(title: ""), saved(title: "")])
+    let selected = IndexSet(integer: 1)
+    return pool.ambiguousSelection(bundleID: "fixture.app", processes: [
+        [.eligible(title: "A"), .eligible(title: "B")], [.eligible(title: "C")]
+    ], selectedIndices: selected) == selected
+}
+check("matching counts across PIDs ignore palettes, minimized and full-screen windows") {
+    for title in ["Untitled", ""] {
+        let pool = SnapshotMatchPool(snapshots: [saved(title: title), saved(title: title)])
+        let blocked = pool.ambiguousSelection(bundleID: "fixture.app", processes: [
+            [.tooSmall, .eligible(title: "Untitled")], [.minimized, .fullscreen, .eligible(title: "Untitled")]
+        ], selectedIndices: IndexSet(integer: 1))
+        if !blocked.isEmpty { return false }
+    }
+    return true
+}
+check("an unreadable PID makes otherwise equal duplicate counts uncertain") {
+    let pool = SnapshotMatchPool(snapshots: [saved(), saved()])
+    let selected = IndexSet(integer: 0)
+    return pool.ambiguousSelection(bundleID: "fixture.app", processes: [
+        nil, [.eligible(title: "Untitled"), .eligible(title: "Untitled")]
+    ], selectedIndices: selected) == selected
+}
+check("a renamed or unreadable named window cannot take a missing title-free window's place") {
+    let pool = SnapshotMatchPool(snapshots: [saved(title: ""), saved(title: "Report")])
+    let choice = IndexSet(integer: 0)
+    for title in ["", "Renamed"] {
+        let result = pool.ambiguousSelection(bundleID: "fixture.app",
+                                             processes: [[.eligible(title: title)]], selectedIndices: choice)
+        if result != choice { return false }
+    }
+    return pool.ambiguousSelection(bundleID: "fixture.app", processes: [
+        [.eligible(title: "Report")], [.eligible(title: "Other")]
+    ], selectedIndices: choice).isEmpty
+}
+check("a completely absent title group stays unmatched") {
+    let pool = SnapshotMatchPool(snapshots: [saved(), saved()])
+    return pool.ambiguousSelection(bundleID: "fixture.app", processes: [[.eligible(title: "Other")]],
+                                   selectedIndices: IndexSet(integer: 0)).isEmpty
+}
+check("full restore retains best-effort matching when a duplicate disappears") {
+    let pool = SnapshotMatchPool(snapshots: [saved(), saved()])
+    return pool.ambiguousSelection(bundleID: "fixture.app", processes: [[.eligible(title: "Untitled")]],
+                                   selectedIndices: IndexSet(integersIn: 0..<2)).isEmpty
+}
+check("a palette before two identical or private titles does not redirect the second selection") {
+    for title in ["Untitled", ""] {
+        let windows = [saved(10, title: title), saved(20, title: title)]
+        var selection = PreviewSelection(profile: profile(windows))
+        selection.setSelected(false, at: 0)
+        var pool = SnapshotMatchPool(snapshots: windows)
+        let matches = pool.matchProcessIndexed(bundleID: "fixture.app", windows: [
+            .window(size: CGSize(width: 40, height: 40), title: "Untitled"),
+            .window(size: CGSize(width: 800, height: 600), title: "Untitled"),
+            .window(size: CGSize(width: 800, height: 600), title: "Untitled")
+        ])
+        // Index in this array also indexes AX's original, unfiltered window list.
+        guard matches.map(\.snapshotIndex) == [nil, 0, 1],
+              selectedMatches(Array(matches.prefix(2)), selection.selectedIndices).isEmpty,
+              case .matched(let target) = matches[2].match, target.frame.minX == 20 else { return false }
+    }
+    return true
+}
 check("byte-identical snapshots still select only second live occurrence across PIDs") {
     let duplicate = saved()
     var pool = SnapshotMatchPool(snapshots: [duplicate, duplicate])
@@ -151,6 +222,45 @@ check("diagram clicks outside the drawing area or windows change no selection") 
     let canvas = CGRect(x: 0, y: 0, width: 600, height: 300)
     return layout.windowIndex(at: CGPoint(x: -1, y: 20), in: canvas, focusedIndex: nil) == nil
         && layout.windowIndex(at: CGPoint(x: 599, y: 299), in: canvas, focusedIndex: nil) == nil
+}
+
+check("two external displays and a laptop reserve labels outside full-screen window tiles") {
+    let screens = [CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                   CGRect(x: 2560, y: 0, width: 2560, height: 1440),
+                   CGRect(x: -350, y: -945, width: 1512, height: 945)]
+    let windows = DisplayLayout(appKitFrames: screens, identities: []).axFrames.enumerated().map {
+        WindowSnapshot(bundleID: "fixture", windowTitle: "", frame: $0.element,
+                       normalizedFrame: .zero, screenIndex: $0.offset)
+    }
+    let layout = PreviewLayout(profile: profile(windows, screens: screens))
+    let canvas = CGRect(x: 12, y: 12, width: 740, height: 210)
+    let displays = layout.displays(in: canvas)
+    return displays.count == 3 && displays.allSatisfy { display in
+        guard let title = display.title, let tile = display.tile(for: windows[display.index].frame) else { return false }
+        let labelPoint = CGPoint(x: title.midX, y: title.midY)
+        let tilePoint = CGPoint(x: tile.midX, y: tile.midY)
+        return display.frame.contains(title) && display.desktop.contains(tile) && !title.intersects(tile)
+            && layout.windowIndex(at: labelPoint, in: canvas, focusedIndex: nil) == nil
+            && layout.windowIndex(at: tilePoint, in: canvas, focusedIndex: nil) == display.index
+    }
+}
+check("a spanning window is selectable on both displays but not between displays") {
+    let layout = PreviewLayout(profile: profile([saved(900)], screens: [
+        CGRect(x: 0, y: 0, width: 1000, height: 600), CGRect(x: 1050, y: 0, width: 1000, height: 600)
+    ]))
+    let canvas = CGRect(x: 0, y: 0, width: 600, height: 300)
+    let displays = layout.displays(in: canvas)
+    let tiles = displays.compactMap { $0.tile(for: saved(900).frame) }
+    return tiles.count == 2 && tiles.allSatisfy { tile in
+        layout.windowIndex(at: CGPoint(x: tile.midX, y: tile.midY), in: canvas, focusedIndex: nil) == 0
+    } && layout.windowIndex(at: CGPoint(x: canvas.midX, y: tiles[0].midY), in: canvas, focusedIndex: nil) == nil
+}
+check("tiny displays omit the title but preserve a selectable window and reject invalid geometry") {
+    let layout = PreviewLayout(profile: profile([saved()]))
+    let canvas = CGRect(x: 0, y: 0, width: 15, height: 10)
+    guard let display = layout.displays(in: canvas).first, let tile = display.tile(for: saved().frame) else { return false }
+    return display.title == nil && display.desktop.contains(tile) && display.tile(for: .null) == nil
+        && layout.windowIndex(at: CGPoint(x: tile.midX, y: tile.midY), in: canvas, focusedIndex: nil) == 0
 }
 
 check("empty selection makes no manual request or report and does not change saved profile") {

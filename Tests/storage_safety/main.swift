@@ -116,6 +116,47 @@ check("enabling sync remerges immediately before queued write") {
     a.syncDispatchQueue.sync {}
     return names(b.pull() ?? []) == ["P1", "P2"]
 }
+check("startup recreates a missing cloud file from existing local profiles") {
+    let local = fixture("local"), url = file("seed-local")
+    try ProfileFileStore.write([local], to: url, pretty: true)
+    let sync = iCloudSync(syncFolderURL: root.appendingPathComponent("seed-cloud"), alwaysEnabled: true)
+    let manager = LayoutManager(storageURL: url, sync: sync)
+    sync.syncDispatchQueue.sync {}
+    return sync.pull()?.map(\.id) == [local.id] && manager.lastSyncError == nil
+}
+check("startup with no local data does not create a blank cloud file") {
+    let sync = iCloudSync(syncFolderURL: root.appendingPathComponent("blank-cloud"), alwaysEnabled: true)
+    let manager = LayoutManager(storageURL: file("blank-local"), sync: sync)
+    sync.syncDispatchQueue.sync {}
+    return !fm.fileExists(atPath: sync.syncFileURL!.path) && manager.lastSyncError == nil
+}
+check("startup preserves a zero-byte cloud file and reports the read failure") {
+    let local = fixture("local"), url = file("empty-file-local")
+    try ProfileFileStore.write([local], to: url, pretty: true)
+    let folder = root.appendingPathComponent("empty-file-cloud")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let sync = iCloudSync(syncFolderURL: folder, alwaysEnabled: true)
+    try Data().write(to: sync.syncFileURL!)
+    let manager = LayoutManager(storageURL: url, sync: sync)
+    sync.syncDispatchQueue.sync {}
+    return try Data(contentsOf: sync.syncFileURL!).isEmpty && manager.lastSyncError != nil
+        && manager.profile(id: local.id) != nil
+}
+check("startup re-reads a cloud file created after the missing-file check") {
+    let folder = root.appendingPathComponent("seed-race-cloud")
+    let a = iCloudSync(syncFolderURL: folder, alwaysEnabled: true)
+    let b = iCloudSync(syncFolderURL: folder, alwaysEnabled: true)
+    let local = fixture("local"), remote = fixture("remote"), url = file("seed-race-local")
+    try ProfileFileStore.write([local], to: url, pretty: true)
+    a.syncDispatchQueue.suspend()
+    let manager = LayoutManager(storageURL: url, sync: a)
+    let wroteRemote = b.push(profiles: [remote])
+    a.syncDispatchQueue.resume()
+    a.syncDispatchQueue.sync {}
+    deliverMainCallbacks()
+    return wroteRemote && names(b.pull() ?? []) == ["local", "remote"]
+        && names(manager.allProfiles) == ["local", "remote"]
+}
 check("startup queued write preserves intervening remote additions") {
     let folder = root.appendingPathComponent("startup-cloud")
     let a = iCloudSync(syncFolderURL: folder, alwaysEnabled: true)
@@ -248,6 +289,27 @@ check("content comparison includes geometry and is safe with duplicate IDs") {
     var changed = p
     changed.windows = [WindowSnapshot(bundleID: "test", windowTitle: "", frame: CGRect(x: 0,y: 0,width: 100,height: 100), normalizedFrame: CGRect(x: 0,y: 0,width: 0.5,height: 0.5), screenIndex: 0)]
     return !LayoutManager.sameContent([p], [changed]) && !LayoutManager.sameContent([p,p], [p,p])
+}
+
+check("restore prefers user profiles, then the newest matching snapshot across iCloud and legacy IDs") {
+    func snapshot(_ id: Int, _ seconds: TimeInterval, _ signature: String = "current") -> LayoutProfile {
+        LayoutProfile(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000\(id)")!,
+                      displaySignature: signature, name: "_auto", capturedAt: Date(timeIntervalSince1970: seconds),
+                      windows: [], screenFrames: [], isAutoSnapshot: true)
+    }
+    func preferred(_ profiles: [LayoutProfile]) -> UUID? {
+        LayoutManager.preferredProfile(in: profiles, matching: ["current", "legacy"])?.id
+    }
+    let old = snapshot(1, 100), fresh = snapshot(2, 200, "legacy"), other = snapshot(3, 300, "other")
+    var deleted = snapshot(4, 400)
+    deleted.deletedAt = Date(timeIntervalSince1970: 500)
+    let merged = iCloudSync.merge(local: [fresh], remote: [old, other])
+    guard preferred(merged + [deleted]) == fresh.id, preferred([other, deleted]) == nil else { return false }
+    let tied = snapshot(5, 200)
+    var manual = snapshot(6, 50)
+    manual.isAutoSnapshot = nil
+    return preferred([fresh, tied]) == tied.id && preferred([tied, fresh]) == tied.id
+        && preferred(merged + [manual]) == manual.id
 }
 
 print("Storage safety: \(passed) passed, \(failed) failed")

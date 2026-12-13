@@ -63,10 +63,15 @@ do {
         let plist = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard let info = try PropertyListSerialization.propertyList(from: plist, options: [], format: nil) as? [String: Any],
               let bundleID = info["CFBundleIdentifier"] as? String,
-              let buildText = info["CFBundleVersion"] as? String, let build = Int(buildText), build > 0,
+              let buildText = info["CFBundleVersion"] as? String, let build = Int(buildText),
+              (1...999_999_999).contains(build), String(build) == buildText,
               let version = info["CFBundleShortVersionString"] as? String,
               let minimumVersion = info["LSMinimumSystemVersion"] as? String else {
             throw SigningToolError.invalid("The app has incomplete release metadata.")
+        }
+        guard let embeddedKey = info["WLUpdatePublicKey"] as? String,
+              embeddedKey == key.publicKey.rawRepresentation.base64EncodedString() else {
+            throw SigningToolError.invalid("The app's WLUpdatePublicKey must match the manifest signing key.")
         }
         let timestamp = ISO8601DateFormatter()
         guard let expiration = timestamp.date(from: arguments[6]), expiration > Date(),

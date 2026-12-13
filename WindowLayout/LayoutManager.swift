@@ -21,6 +21,15 @@ class LayoutManager {
     private(set) var lastStorageError: Error?
     private(set) var lastSyncError: Error?
     private(set) var lastOperationReport: LayoutOperationReport?
+    private let framePlan = RestoreFramePlan()
+    private var restoringAutomatically = false
+    var onRestoreVerified: (() -> Void)?
+
+    func cancelPendingRestore(automaticOnly: Bool = false) {
+        if automaticOnly && !restoringAutomatically { return }
+        framePlan.cancel()
+        restoringAutomatically = false
+    }
 
     init(storageURL: URL, sync: iCloudSync? = nil) {
         self.storageURL = storageURL
@@ -61,6 +70,7 @@ class LayoutManager {
 
     @discardableResult
     func saveCurrentLayout(name: String) -> LayoutProfile? {
+        cancelPendingRestore()
         lastOperationReport = nil
         lastStorageError = initialReadError
         guard initialReadError == nil else {
@@ -189,6 +199,7 @@ class LayoutManager {
     }
 
     func restoreLayout(id: UUID) {
+        cancelPendingRestore()
         NotificationCenter.default.post(name: Self.willRestoreManuallyNotification, object: nil)
         lastOperationReport = nil
         lastApplyMovedWindows = false
@@ -208,6 +219,7 @@ class LayoutManager {
     @discardableResult
     func restoreSelection(_ selection: PreviewSelection) -> Bool {
         guard !selection.selectedIndices.isEmpty else { return false }
+        cancelPendingRestore()
         lastOperationReport = nil
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
@@ -227,6 +239,7 @@ class LayoutManager {
 
     /// The hotkey is an explicit request, just like selecting a saved layout in the menu.
     func restoreMostRecentLayout() {
+        cancelPendingRestore()
         NotificationCenter.default.post(name: Self.willRestoreManuallyNotification, object: nil)
         lastOperationReport = nil
         lastApplyMovedWindows = false
@@ -237,6 +250,7 @@ class LayoutManager {
     /// Restore the best match for the current display configuration:
     /// most-recent user-saved profile first, auto-snapshot as fallback.
     func autoRestore() {
+        cancelPendingRestore()
         lastOperationReport = nil
         lastApplyMovedWindows = false
         lastPlacementUnresolvedCount = 0
@@ -250,19 +264,24 @@ class LayoutManager {
         restoreForCurrentSetup(action: .autoRestore)
     }
 
+    static func preferredProfile(in profiles: [LayoutProfile], matching signatures: Set<String>) -> LayoutProfile? {
+        let matching = profiles.filter { signatures.contains($0.displaySignature) && $0.deletedAt == nil }
+        if let saved = matching.filter({ $0.isAutoSnapshot != true }).max(by: { $0.capturedAt < $1.capturedAt }) {
+            return saved
+        }
+        // Separate Macs can save different snapshot IDs for the same setup.
+        // iCloud merges by ID, so array order says nothing about capture time.
+        return matching.max {
+            if $0.capturedAt != $1.capturedAt { return $0.capturedAt < $1.capturedAt }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+
     private func restoreForCurrentSetup(action: LayoutOperationReport.Action) {
         let screenObjects = NSScreen.screens
         let sigs = Set(DisplayConfiguration.current(screens: screenObjects).matchingSignatures)
         let logAction = action == .autoRestore ? "autoRestore" : "manualRestore"
-        // Filter tombstones — a deleted profile would otherwise out-rank a real one
-        // (more recent capturedAt) and silently make autoRestore a no-op.
-        // matchingSignatures includes both v1.1+ canonical and v1.0 legacy formats.
-        let forSetup = profiles.filter { sigs.contains($0.displaySignature) && $0.deletedAt == nil }
-        let userSaved = forSetup
-            .filter { $0.isAutoSnapshot != true }
-            .sorted { $0.capturedAt > $1.capturedAt }
-        let autoSnapshot = forSetup.first { $0.isAutoSnapshot == true }
-        if let p = userSaved.first ?? autoSnapshot {
+        if let p = Self.preferredProfile(in: profiles, matching: sigs) {
             let kind = p.isAutoSnapshot == true ? "auto-snapshot" : "user profile"
             Log.info("\(logAction) using \(kind) '\(p.name)' (\(p.windows.count) windows)")
             apply(profile: p, action: action)
@@ -366,7 +385,7 @@ class LayoutManager {
                 guard !isMinimized(window) else { minimized += 1; continue }
                 guard !isFullscreen(window) else { fullscreen += 1; continue }
                 guard let frame = axFrame(of: window) else { unreadableFrames += 1; continue }
-                guard frame.width > 50, frame.height > 50 else { tooSmall += 1; continue }
+                guard SnapshotMatchPool.isLargeEnough(frame.size) else { tooSmall += 1; continue }
                 // Privacy mode: store empty title. Restore will match by ordinal
                 // position within the app instead.
                 let title = privacyHideTitles
@@ -395,9 +414,8 @@ class LayoutManager {
 
     // MARK: - Apply
 
-    /// True only when the latest restore observed a frame change greater than 1 pt
-    /// between AX reads before and immediately after its setters. This does not
-    /// prove that the target was reached or that the frame remained there.
+    /// A frame changed by more than one point between baseline and verification.
+    /// This does not prove the window will remain there.
     private(set) var lastApplyMovedWindows = false
 
     /// Saved windows consumed by matching but skipped because their display could not be resolved.
@@ -426,7 +444,7 @@ class LayoutManager {
         let selected = selectedIndices ?? IndexSet(integersIn: profile.windows.indices)
         let selectedWindows = selected.map { profile.windows[$0] }
         var operationCounts = RestoreOperationCounts(saved: selected.count)
-        var hadAXFailure = false
+        var targets: [(bundleID: String, logPrefix: String, window: RestoreFramePlan.Window)] = []
         let excluded = excludedBundleIDs
         let runningApps = NSWorkspace.shared.runningApplications
         let regularApps = runningApps.filter { $0.activationPolicy == .regular }
@@ -452,21 +470,50 @@ class LayoutManager {
             }
         }
 
-        for app in regularApps {
-            guard let bid = app.bundleIdentifier, !excluded.contains(bid) else { continue }
-            guard var counts = countsByApp[bid] else { continue }
-            counts.processes += 1
-            defer { countsByApp[bid] = counts }
+        typealias Inspection = (enumeration: (windows: [AXUIElement]?, error: AXError),
+                                candidates: [SnapshotMatchPool.Candidate]?)
+        func inspect(_ app: NSRunningApplication) -> Inspection {
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
             let enumeration = axWindows(of: axApp)
             let candidates = enumeration.windows?.map { window -> SnapshotMatchPool.Candidate in
                 if isMinimized(window) { return .minimized }
                 if isFullscreen(window) { return .fullscreen }
-                return .eligible(title: axTitle(of: window))
+                return .window(size: axSize(of: window), title: axTitle(of: window))
             }
+            return (enumeration, candidates)
+        }
+
+        // Compare all processes of each selected app before moving a window.
+        // Reuse the very same AX objects, so a second enumeration cannot change
+        // the order between the check and the write. Full restores stay lazy.
+        var inspected: [pid_t: Inspection] = [:]
+        var ambiguous = IndexSet()
+        if selected.count < profile.windows.count {
+            let processes = Dictionary(grouping: regularApps, by: \.bundleIdentifier)
+            for bid in savedByApp.keys where !excluded.contains(bid) {
+                guard let apps = processes[bid] else { continue }
+                let candidates = apps.map { app in
+                    let result = inspect(app)
+                    inspected[app.processIdentifier] = result
+                    return result.candidates
+                }
+                let skipped = pool.ambiguousSelection(bundleID: bid, processes: candidates, selectedIndices: selected)
+                if !skipped.isEmpty {
+                    ambiguous.formUnion(skipped)
+                    countsByApp[bid]?.ambiguous = skipped.count
+                    Log.info("apply app=\(bid): ambiguousSelection=\(skipped.count)")
+                }
+            }
+            operationCounts.ambiguous = ambiguous.count
+        }
+        for app in regularApps {
+            guard let bid = app.bundleIdentifier, !excluded.contains(bid) else { continue }
+            guard var counts = countsByApp[bid] else { continue }
+            counts.processes += 1
+            defer { countsByApp[bid] = counts }
+            let (enumeration, candidates) = inspected[app.processIdentifier] ?? inspect(app)
             let matches = pool.matchProcessIndexed(bundleID: bid, windows: candidates)
             guard let windows = enumeration.windows else {
-                if pool.remainingCount(for: bid, selectedIndices: selected) > 0 { hadAXFailure = true }
                 counts.axWindowFailures += 1
                 Log.warn("apply app=\(bid) pid=\(app.processIdentifier): status=axWindowsUnavailable code=\(enumeration.error.rawValue) invalidValue=\(enumeration.error == .success) sharedRemainingSaved=\(pool.remainingCount(for: bid, selectedIndices: selected))")
                 continue
@@ -477,10 +524,11 @@ class LayoutManager {
                 let s: WindowSnapshot
                 switch match.match {
                 case .matched(let snapshot):
-                    guard let index = match.snapshotIndex, selected.contains(index) else { continue }
+                    guard let index = match.snapshotIndex, selected.contains(index), !ambiguous.contains(index) else { continue }
                     s = snapshot
                 case .minimized: counts.minimized += 1; continue
                 case .fullscreen: counts.fullscreen += 1; continue
+                case .tooSmall: counts.tooSmall += 1; continue
                 case .titleMismatch: counts.titleMismatch += 1; continue
                 case .noRemainingSaved: counts.noRemainingSaved += 1; continue
                 }
@@ -494,35 +542,59 @@ class LayoutManager {
                     Log.warn("apply app=\(bid) pid=\(app.processIdentifier) windowIndex=\(windowIndex): placementUnresolved=\(reason.rawValue) savedScreenIndex=\(s.screenIndex)")
                     continue
                 }
-                let outcome = setFrame(of: window, to: placement.frame)
-                // Successful setters can precede an app's frame update. Only an
-                // actual AX write failure with an unconfirmed target is reported.
-                if outcome.setterFailed && outcome.immediateTargetMatch != true {
-                    hadAXFailure = true
-                }
-                counts.record(outcome)
+                let prefix = "apply app=\(bid) pid=\(app.processIdentifier) windowIndex=\(windowIndex) savedScreenIndex=\(s.screenIndex) targetScreenIndex=\(placement.screenIndex) placement=\(placement.method)"
+                targets.append((bid, prefix, frameWindow(window, app: app, target: placement.frame)))
+            }
+        }
+        let finish: ([RestoreFrameResult]) -> Void = { [weak self] results in
+            guard let self else { return }
+            self.restoringAutomatically = false
+            var hadAXFailure = false
+            for (target, outcome) in zip(targets, results) {
+                if outcome.setterFailed && outcome.verifiedTargetMatch != true { hadAXFailure = true }
+                countsByApp[target.bundleID]?.record(outcome)
                 operationCounts.record(outcome)
-                if outcome.immediateChanged == true { lastApplyMovedWindows = true }
-                Log.info("apply app=\(bid) pid=\(app.processIdentifier) windowIndex=\(windowIndex) savedScreenIndex=\(s.screenIndex) targetScreenIndex=\(placement.screenIndex) placement=\(placement.method): \(outcome.logDescription)")
+                if let before = outcome.before, let after = outcome.after,
+                   !RestoreFrameResult.framesMatch(before, after) { self.lastApplyMovedWindows = true }
+                Log.info("\(target.logPrefix): \(outcome.logDescription)")
             }
-        }
-        // Saved/remaining totals belong to the bundle, not to each running process.
-        for bid in countsByApp.keys.sorted() {
-            if let counts = countsByApp[bid] {
-                Log.info("apply app=\(bid) scope=bundle: \(counts.logDescription(unconsumedSaved: pool.remainingCount(for: bid, selectedIndices: selected)))")
+            // Saved/remaining totals belong to the bundle, not to each running process.
+            for (bid, counts) in countsByApp.sorted(by: { $0.key < $1.key }) {
+                let remaining = pool.remainingCount(for: bid, selectedIndices: selected)
+                if counts.hasUnresolvedAXFailure(unconsumedSaved: remaining) { hadAXFailure = true }
+                Log.info("apply app=\(bid) scope=bundle: \(counts.logDescription(unconsumedSaved: remaining))")
             }
-        }
-        Log.info("apply complete: immediateFrameChangeObserved=\(lastApplyMovedWindows) placementUnresolved=\(lastPlacementUnresolvedCount)")
-        if !operationCounts.allAtTarget {
-            if hadAXFailure { ErrorReporter.shared.record(.restoreAXFailed) }
-            if hadAXFailure || (action != .autoRestore && lastPlacementUnresolvedCount > 0) {
-                ErrorReporter.shared.record(.restoreIncomplete)
+            Log.info("apply complete: verifiedFrameChangeObserved=\(self.lastApplyMovedWindows) verified=\(operationCounts.confirmedAtTarget)/\(operationCounts.saved) placementUnresolved=\(operationCounts.placementUnresolved)")
+            if !operationCounts.allAtTarget {
+                if hadAXFailure { ErrorReporter.shared.record(.restoreAXFailed) }
+                if hadAXFailure || (action != .autoRestore && operationCounts.placementUnresolved > 0) {
+                    ErrorReporter.shared.record(.restoreIncomplete)
+                }
             }
+            self.lastOperationReport = LayoutOperationReport(
+                action: action, outcome: selected.isEmpty ? .blocked(.noWindows) : .restored(operationCounts)
+            )
         }
-        lastOperationReport = LayoutOperationReport(
-            action: action,
-            outcome: selectedWindows.isEmpty ? .blocked(.noWindows) : .restored(operationCounts)
-        )
+        guard !targets.isEmpty else { finish([]); return }
+        restoringAutomatically = action == .autoRestore
+        // A resize animation can mask a drag before our second read. Check
+        // only the session counter, without installing an input event monitor.
+        let dragCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDragged)
+        framePlan.start(targets.map(\.window), isCurrent: { [weak self] in
+            guard let self, AXIsProcessTrusted(), self.excludedBundleIDs == excluded,
+                  action != .autoRestore || !WindowEnvironment.isStageManagerActive,
+                  let current = self.profile(id: profile.id), Self.sameContent([current], [profile]) else {
+                return false
+            }
+            let screens = DisplayConfiguration.placementScreens()
+            return screens.appKitFrames == displays.appKitFrames && screens.identities == displays.identities
+        }, allowDelayedMove: {
+            !CGEventSource.buttonState(.combinedSessionState, button: .left)
+                && CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDragged) == dragCount
+        }) { [weak self] results in
+            finish(results)
+            self?.onRestoreVerified?()
+        }
     }
 
     // MARK: - AX helpers
@@ -533,16 +605,23 @@ class LayoutManager {
         return (error == .success ? ref as? [AXUIElement] : nil, error)
     }
 
-    private func axFrame(of window: AXUIElement) -> CGRect? {
-        var pRef: CFTypeRef?, sRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &pRef) == .success,
-              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sRef) == .success,
-              let pVal = pRef, CFGetTypeID(pVal) == AXValueGetTypeID(),
-              let sVal = sRef, CFGetTypeID(sVal) == AXValueGetTypeID() else { return nil }
-        var pos = CGPoint.zero
+    private func axSize(of window: AXUIElement) -> CGSize? {
+        var ref: CFTypeRef?
         var size = CGSize.zero
-        guard AXValueGetValue(pVal as! AXValue, .cgPoint, &pos),
-              AXValueGetValue(sVal as! AXValue, .cgSize, &size) else { return nil }
+        guard AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &ref) == .success,
+              let value = ref, CFGetTypeID(value) == AXValueGetTypeID(),
+              AXValueGetValue(value as! AXValue, .cgSize, &size),
+              size.width.isFinite, size.height.isFinite else { return nil }
+        return size
+    }
+
+    private func axFrame(of window: AXUIElement) -> CGRect? {
+        var ref: CFTypeRef?
+        var pos = CGPoint.zero
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &ref) == .success,
+              let value = ref, CFGetTypeID(value) == AXValueGetTypeID(),
+              AXValueGetValue(value as! AXValue, .cgPoint, &pos),
+              let size = axSize(of: window) else { return nil }
         return CGRect(origin: pos, size: size)
     }
 
@@ -564,21 +643,20 @@ class LayoutManager {
         return (ref as? Bool) == true
     }
 
-    private func setFrame(of window: AXUIElement, to frame: CGRect) -> RestoreFrameResult {
-        let before = axFrame(of: window)
-        var pos = frame.origin
-        var size = frame.size
-        var sizeError: Int32?, positionError: Int32?
-        // Set size FIRST so a small new size doesn't get clamped at the old position
-        // when the new position pushes the window further from screen edges.
-        if let sv = AXValueCreate(.cgSize, &size) {
-            sizeError = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sv).rawValue
-        }
-        if let pv = AXValueCreate(.cgPoint, &pos) {
-            positionError = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, pv).rawValue
-        }
-        return RestoreFrameResult(before: before, target: frame, after: axFrame(of: window),
-                                  sizeError: sizeError, positionError: positionError)
+    private func frameWindow(_ window: AXUIElement, app: NSRunningApplication,
+                             target: CGRect) -> RestoreFramePlan.Window {
+        RestoreFramePlan.Window(target: target, read: { [weak self] in
+            guard let self, !app.isTerminated, !self.isMinimized(window), !self.isFullscreen(window) else { return nil }
+            return self.axFrame(of: window)
+        }, resize: { size in
+            var value = size
+            guard let ax = AXValueCreate(.cgSize, &value) else { return nil }
+            return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, ax).rawValue
+        }, move: { point in
+            var value = point
+            guard let ax = AXValueCreate(.cgPoint, &value) else { return nil }
+            return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, ax).rawValue
+        })
     }
 
     // MARK: - Persistence
@@ -687,7 +765,13 @@ class LayoutManager {
             recordSyncError(error)
         case .success(let remote):
             lastSyncError = nil
-            guard let remote else { return }
+            guard let remote else {
+                // Sync may have missed a deletion while this Mac was offline.
+                // Only a successful "missing" read may seed a new file. The
+                // queued write will merge again if another Mac gets there first.
+                if !profiles.isEmpty { enqueueSync(profiles) }
+                return
+            }
             let merged = iCloudSync.merge(local: profiles, remote: remote)
             let localContributed = !Self.sameContent(merged, remote)
             if !Self.sameContent(merged, profiles) {

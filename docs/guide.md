@@ -4,7 +4,7 @@
 
 ## Which version do I have?
 
-**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. **1.1.3 (build 18)** is an unreleased development preview. The screenshots in the README show its design. In RC4 and later, check **Help → Diagnostics…** for the build number.
+**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. **1.1.3 (build 20)** is a local development build. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
 
 ## Install a test release
 
@@ -35,8 +35,12 @@ one again. You can also drag the new app into Applications and confirm
 
 After **Replace and Open** or an in-app update that creates a backup, the
 **Last Update…** panel shows Accessibility status for the running copy.
-Its **More…** menu can restore the previous build or move its backup to the
-Trash. Both actions ask for confirmation.
+Its **More…** menu (**…** in build 20) can restore the previous build or move
+its backup to the Trash. Both actions ask for confirmation.
+
+In build 20, **Help → Older App Backups…** can show verified older copies
+in Finder. This leaves your current rollback copy in place. The app never
+launches or deletes a copy from this list.
 
 ## Access after an update
 
@@ -45,17 +49,18 @@ when access is missing. In System Settings, grant access to the installed copy
 you trust. Reopen the menu to check for **Save New Layout…**. In RC4, you can
 also check **Help → Diagnostics…** for the running copy’s access status.
 
-### Preview of the recovery guide in build 18
+### Preview of the recovery guide in build 20
 
-These controls are still in development. In build 18, choose **Set Up Accessibility…** from
+In build 20, choose **Set Up Accessibility…** from
 the menu bar. The same guide appears after an update if the running app
 lacks access. **Show in Finder** appears in the manual steps and after opening
 Settings to help locate that copy. If it is running from a
 disk image, copy it to Applications, quit the temporary copy and open the
 installed one before continuing.
 
-1. Choose **Open Settings** and enable WindowLayout. If it is missing,
-   use **+** to add the app shown in Finder where this option is available.
+1. Choose **Open Settings** and enable WindowLayout. If your installed copy
+   is missing, choose **Not listed?** in the guide and go straight to step 5.
+   You can add the running app without resetting access.
 2. If the switch is already on and access is still missing, choose
    **Already enabled?**, then **Restore Access…** to review the
    confirmation or **Manual Steps** to follow the illustrated guide.
@@ -89,14 +94,33 @@ Use **⌘⇧⌥S** to save the current arrangement with an automatic name. Use *
 In **RC4**, open **Preview and Select Windows…**, choose a saved layout
 from the submenu, check the windows you want to move and click **Restore Selected**.
 
-Hold a modifier while the menu is open to change the action on a saved layout.
-- Hold **⌥** to delete a layout.
-- Hold **⌘** to rename a layout.
+### Build 20 preview
 
-In the **build 18 preview**, hold **⇧** to preview a specific layout. Click
-a window in the diagram or press Space on a selected row to toggle it.
-Only **Restore** applies the selection. **Settings…** groups language, launch
-at login, iCloud sync, title privacy, app exclusions and global keyboard shortcuts.
+Open **Settings…** for language, launch at login,
+iCloud sync, title privacy, app exclusions and a list of global keyboard shortcuts.
+**Preview and Select Windows…** opens your only saved layout directly or lets you
+pick one. Click a window in the diagram or press Space on a selected row to toggle
+it. Only **Restore** applies the selection.
+
+If both size and position need to change, WindowLayout allows time for the
+resize before moving the window. It checks positions and sizes again before
+reporting the result. A drag during this interval can skip pending moves.
+Open the result in the menu to see which checks were inconclusive.
+
+Windows with identical or hidden titles are matched in order. If the number
+of similar windows changes, a partial restore can skip ambiguous matches.
+Open the last result in the menu for details. If the order alone changes,
+WindowLayout cannot reliably tell those windows apart. Windows with a width
+or height of 50 points or less are skipped during both capture and restore.
+WindowLayout does not save or restore Spaces membership.
+
+With Stage Manager active, automatic restoration pauses. Both the menu and
+the save shortcut ask for confirmation before saving.
+
+Hold a modifier while the menu is open to change the action on a saved layout.
+- Hold **⇧** → preview a specific layout
+- Hold **⌥** → click a layout to review and confirm deletion, which can sync to your other Macs
+- Hold **⌘** → each layout row becomes a rename action
 
 ## Development
 
@@ -117,8 +141,11 @@ WindowLayout/             Source files
   ├ main.swift            Entry point
   ├ AppDelegate.swift     Lifecycle + monitor observer
   ├ StatusBarController   Menu bar actions
+  ├ SettingsWindowController  Settings and keyboard shortcuts
   ├ PreviewWindowController   Display diagram and selective restoration
   ├ OnboardingWindowController  First-run welcome
+  ├ AccessGuide           Accessibility setup and recovery after updates
+  ├ AccessRecovery        Confirmed, app-specific permission reset and prompt
   ├ LayoutManager         Save / restore / persist
   ├ DisplayProfile        Monitor fingerprinting
   ├ WindowSnapshot        Data models

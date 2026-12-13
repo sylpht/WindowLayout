@@ -1,6 +1,22 @@
 import AppKit
 import ApplicationServices
 
+/// Each symbol is paired with a text label that conveys the same information.
+@MainActor
+private func updateIcon(_ name: String? = nil, size: CGFloat, tint: NSColor) -> NSImageView {
+    let view = NSImageView()
+    view.setAccessibilityElement(false)
+    view.symbolConfiguration = .init(pointSize: size, weight: .medium)
+    view.contentTintColor = tint
+    if let name { view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil) }
+    let side = ceil(size * 1.4)
+    NSLayoutConstraint.activate([
+        view.widthAnchor.constraint(equalToConstant: side),
+        view.heightAnchor.constraint(equalToConstant: side)
+    ])
+    return view
+}
+
 @MainActor
 final class UpdateProgressWindow {
     enum Step: Int {
@@ -11,8 +27,18 @@ final class UpdateProgressWindow {
             case .downloading: L.s("Скачиваю обновление…", "Downloading the update…", "正在下载更新…")
             case .verifying: L.s("Проверяю подпись…", "Verifying the signature…", "正在验证签名…")
             case .replacing: L.s("Заменяю приложение…", "Replacing the application…", "正在替换应用…")
-            case .launching: L.s("Проверяю запуск…", "Checking the new launch…", "正在检查启动…")
-            case .handingOff: L.s("Передаю установку…", "Handing off the installation…", "正在交接安装…")
+            case .launching: L.s("Проверяю запуск…", "Checking that the app opens…", "正在检查应用启动情况…")
+            case .handingOff: L.s("Готовлю перезапуск…", "Preparing to restart…", "正在准备重新启动…")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .downloading: "arrow.down.circle"
+            case .verifying: "checkmark.shield"
+            case .replacing: "arrow.triangle.2.circlepath"
+            case .launching: "macwindow"
+            case .handingOff: "arrow.clockwise.circle"
             }
         }
     }
@@ -20,39 +46,57 @@ final class UpdateProgressWindow {
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 370, height: 80),
                                 styleMask: [.titled], backing: .buffered, defer: false)
     private let label = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private let icon = updateIcon(size: 26, tint: .controlAccentColor)
+    private let progress = NSProgressIndicator()
     private var lastStep: Step?
     private var finished = false
 
     init() {
         panel.title = L.s("Обновление WindowLayout", "WindowLayout Update", "WindowLayout 更新")
         panel.isReleasedWhenClosed = false
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isIndeterminate = true
-        label.font = .systemFont(ofSize: 14, weight: .medium)
-        let row = NSStackView(views: [spinner, label])
+        // Download, local replacement and rollback follow different paths.
+        // Only show the current operation, without estimating a total or ETA.
+        progress.style = .bar
+        progress.controlSize = .small
+        progress.isIndeterminate = true
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.setAccessibilityElement(false)
+        let detail = NSStackView(views: [label, progress])
+        detail.orientation = .vertical
+        detail.alignment = .leading
+        detail.spacing = 8
+        let row = NSStackView(views: [icon, detail])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 12
+        row.spacing = 14
         if let content = panel.contentView {
             row.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(row)
             NSLayoutConstraint.activate([
                 row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-                row.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -24),
-                row.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+                row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+                row.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+                progress.widthAnchor.constraint(equalTo: detail.widthAnchor)
             ])
         }
     }
 
+    private func configure(_ step: Step) {
+        icon.image = NSImage(systemSymbolName: step.symbol, accessibilityDescription: nil)
+        label.stringValue = step.title
+        progress.setAccessibilityLabel(step.title)
+    }
+
     func show(_ step: Step) {
         guard !finished, step.rawValue >= (lastStep?.rawValue ?? 0) else { return }
-        lastStep = step
-        label.stringValue = step.title
+        if lastStep != step {
+            lastStep = step
+            configure(step)
+            if panel.isVisible { NSAccessibility.post(element: progress, notification: .titleChanged) }
+        }
         guard !panel.isVisible else { return }
         panel.center()
-        spinner.startAnimation(nil)
+        progress.startAnimation(nil)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
@@ -67,92 +111,63 @@ final class UpdateProgressWindow {
 
     func close() {
         finished = true
-        spinner.stopAnimation(nil)
+        progress.stopAnimation(nil)
         panel.orderOut(nil)
     }
 }
 
 @MainActor
 final class UpdateCompletionWindow: NSWindowController, NSWindowDelegate {
-    let recovery: UpdateInstaller.Recovery
-    private let onRollback: (UpdateInstaller.Recovery) -> Void
-    private let onTrash: (UpdateInstaller.Recovery) -> Void
-    private let isAccessibilityTrusted: () -> Bool
-    private let status = NSTextField(labelWithString: "")
-    private let backupStatus = NSTextField(labelWithString: "")
-    private let accessIcon = NSImageView()
-    private lazy var settingsButton = NSButton(
-        title: L.s("Открыть настройки", "Open Settings", "打开设置"),
-        target: self, action: #selector(openSettings)
-    )
+    let guide: AccessGuide
+    private let onRollback: () -> Void
+    private let onTrash: () -> Void
+    private let previousVersion: String
+    private let installedVersion: String
+    private let summary = NSTextField(labelWithString: "")
     private lazy var moreButton = NSButton(
-        title: L.s("Ещё…", "More…", "更多…"), target: self, action: #selector(showMore(_:))
-    )
-    private lazy var doneButton = NSButton(
-        title: L.s("Готово", "Done", "完成"), target: self, action: #selector(closeWindow)
+        title: "", target: self, action: #selector(showMore(_:))
     )
 
-    init(recovery: UpdateInstaller.Recovery, onRollback: @escaping (UpdateInstaller.Recovery) -> Void,
-         onTrash: @escaping (UpdateInstaller.Recovery) -> Void,
-         isAccessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted) {
-        self.recovery = recovery
+    convenience init(recovery: UpdateInstaller.Recovery, onRollback: @escaping (UpdateInstaller.Recovery) -> Void,
+                     onTrash: @escaping (UpdateInstaller.Recovery) -> Void,
+                     isAccessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted) {
+        self.init(previousVersion: recovery.previousVersion, installedVersion: recovery.installedVersion,
+                  onRollback: { onRollback(recovery) }, onTrash: { onTrash(recovery) },
+                  isAccessibilityTrusted: isAccessibilityTrusted, bundleURL: Bundle.main.bundleURL)
+    }
+
+    init(previousVersion: String, installedVersion: String, onRollback: @escaping () -> Void,
+         onTrash: @escaping () -> Void, isAccessibilityTrusted: @escaping () -> Bool, bundleURL: URL,
+         recovery: AccessRecovery? = nil) {
+        self.previousVersion = previousVersion
+        self.installedVersion = installedVersion
         self.onRollback = onRollback
         self.onTrash = onTrash
-        self.isAccessibilityTrusted = isAccessibilityTrusted
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 246),
+        guide = AccessGuide(isAccessibilityTrusted: isAccessibilityTrusted, bundleURL: bundleURL, expanded: false,
+                            recovery: recovery)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 532, height: 220),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = "WindowLayout"
         panel.isReleasedWhenClosed = false
+        // Keep the guide available alongside System Settings and Finder.
+        panel.hidesOnDeactivate = false
         super.init(window: panel)
         panel.delegate = self
 
-        let heading = NSTextField(labelWithString: L.s("Обновление завершено", "Update Complete", "更新完成"))
-        heading.font = .systemFont(ofSize: 20, weight: .semibold)
-        let version = NSTextField(labelWithString: "\(recovery.previousVersion) → \(recovery.installedVersion)")
-        version.textColor = .secondaryLabelColor
-        backupStatus.stringValue = L.s("Предыдущая сборка сохранена для отката.",
-                                       "The previous build is available for rollback.", "旧版本已保留，可用于回退。")
-        backupStatus.textColor = .secondaryLabelColor
-        accessIcon.setAccessibilityElement(false)
-        accessIcon.imageScaling = .scaleProportionallyDown
-        let permission = NSStackView(views: [accessIcon, status])
-        permission.orientation = .horizontal
-        permission.alignment = .centerY
-        permission.spacing = 8
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [moreButton, spacer, settingsButton, doneButton])
-        buttons.orientation = .horizontal
-        buttons.alignment = .centerY
-        buttons.spacing = 8
-        doneButton.keyEquivalent = "\r"
-        doneButton.bezelStyle = .rounded
-        settingsButton.bezelStyle = .rounded
-        moreButton.bezelStyle = .rounded
-        moreButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
-        moreButton.imagePosition = .imageLeading
-
-        let separator = NSBox()
-        separator.boxType = .separator
-        let stack = NSStackView(views: [heading, version, separator, permission, backupStatus, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        guard let content = panel.contentView else { return }
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
-            separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            accessIcon.widthAnchor.constraint(equalToConstant: 18),
-            accessIcon.heightAnchor.constraint(equalToConstant: 18)
-        ])
-        refreshAccess()
+        summary.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        summary.textColor = .secondaryLabelColor
+        summary.toolTip = "\(previousVersion) → \(installedVersion)"
+        moreButton.isBordered = false
+        moreButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
+        moreButton.imagePosition = .imageOnly
+        moreButton.contentTintColor = .secondaryLabelColor
+        refreshHeader()
+        let header = NSStackView(views: [updateIcon("checkmark.circle.fill", size: 13, tint: .systemGreen),
+                                        summary, NSView(), moreButton])
+        header.alignment = .centerY
+        header.spacing = 6
+        guide.install(in: panel, header: header, more: moreButton)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -163,44 +178,42 @@ final class UpdateCompletionWindow: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+        guide.highlightStep()
     }
 
     func windowDidBecomeKey(_ notification: Notification) { refreshAccess() }
 
+    private func refreshHeader() {
+        summary.stringValue = moreButton.isHidden
+            ? L.s("Резервная копия перемещена в Корзину.", "The backup was moved to the Trash.", "备份已移到废纸篓。")
+            : L.s("WindowLayout обновлён", "WindowLayout updated", "WindowLayout 已更新") + " · \(installedVersion)"
+        let backup = L.s("Предыдущая версия и откат", "Previous version and rollback", "上一版本与回退")
+        moreButton.toolTip = backup
+        moreButton.setAccessibilityLabel(backup)
+    }
+
     func refreshAccess() {
-        let trusted = isAccessibilityTrusted()
-        status.stringValue = trusted
-            ? L.s("Универсальный доступ разрешён", "Accessibility access granted", "已授予辅助功能权限")
-            : L.s("Нужен Универсальный доступ", "Accessibility access needed", "需要辅助功能权限")
-        accessIcon.image = NSImage(systemSymbolName: trusted ? "checkmark.shield.fill" : "exclamationmark.shield",
-                                   accessibilityDescription: nil)
-        accessIcon.contentTintColor = trusted ? .systemGreen : .systemOrange
-        settingsButton.isHidden = trusted
+        refreshHeader()
+        guide.refreshAccess()
     }
 
     func setBusy(_ busy: Bool) {
         moreButton.isEnabled = !busy
-        doneButton.isEnabled = !busy
+        guide.setBusy(busy)
         window?.standardWindowButton(.closeButton)?.isEnabled = !busy
     }
 
     func showBackupInTrash() {
-        backupStatus.stringValue = L.s("Резервная копия перемещена в Корзину.",
-                                       "The backup was moved to the Trash.", "备份已移到废纸篓。")
+        summary.toolTip = nil
         moreButton.isHidden = true
-    }
-
-    @objc private func openSettings() {
-        if !AXIsProcessTrusted() {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
-        }
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
-        NSWorkspace.shared.open(url)
+        refreshHeader()
     }
 
     @objc private func showMore(_ sender: NSButton) {
         let menu = NSMenu()
+        let version = L.s("Резервная копия", "Backup", "备份") + " · \(previousVersion)"
+        menu.addItem(withTitle: version, action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(.separator())
         menu.addItem(withTitle: L.s("Вернуть прежнюю сборку…", "Restore Previous Build…", "恢复旧版本…"),
                      action: #selector(restorePrevious), keyEquivalent: "").target = self
         menu.addItem(withTitle: L.s("Переместить резервную копию в Корзину…",
@@ -209,7 +222,6 @@ final class UpdateCompletionWindow: NSWindowController, NSWindowDelegate {
         menu.popUp(positioning: nil, at: .zero, in: sender)
     }
 
-    @objc private func restorePrevious() { onRollback(recovery) }
-    @objc private func moveBackupToTrash() { onTrash(recovery) }
-    @objc private func closeWindow() { close() }
+    @objc private func restorePrevious() { onRollback() }
+    @objc private func moveBackupToTrash() { onTrash() }
 }

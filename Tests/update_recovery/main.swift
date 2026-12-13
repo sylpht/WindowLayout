@@ -183,8 +183,13 @@ func testLocalInstallationAndRecovery() throws {
         UpdateInstaller.recovery(at: installed, identifier: identifier)
     }
 
+    func archives() -> [UpdateInstaller.ArchivedBackup] {
+        UpdateInstaller.archivedBackups(at: installed)
+    }
+
     try writeJournal()
     expect(findBackup() == nil, "written journal without a swap does not expose a backup")
+    expect(archives().isEmpty, "an uninstalled candidate is never an archive")
     let replacement = try UpdateInstaller.PendingReplacement(target: installed, staged: staged, identifier: identifier)
     func swapFixtures(reverting: Bool = false) throws {
         // Never consult running apps. Only the two temporary fixture directories participate.
@@ -200,6 +205,7 @@ func testLocalInstallationAndRecovery() throws {
     expect(findBackup()?.installedVersion == "1.1.3 (12)" && findBackup()?.previousVersion == "1.1.2 (4)",
            "swapped build and exact previous app expose recovery")
     expect(findBackup()?.needsCompletionNotice == true, "new recovery needs a completion notice")
+    expect(archives().isEmpty, "active rollback is not listed as an older copy")
 
     try Data().write(to: marker)
     try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
@@ -247,6 +253,62 @@ func testLocalInstallationAndRecovery() throws {
     try files.removeItem(at: installed)
     try files.moveItem(at: parked, to: installed)
     expect(findBackup() != nil, "exact backed-up app and installed build remain recoverable")
+
+    // A -> B -> C. Only A should appear in the read-only archive list.
+    let nextWork = root.appendingPathComponent(".WindowLayout-update.B2c3D4", isDirectory: true)
+    try files.createDirectory(at: nextWork, withIntermediateDirectories: false,
+                              attributes: [.posixPermissions: 0o700])
+    let nextApp = try app("Installed", version: "1.1.3", build: "18", parent: nextWork)
+    let nextJournal = nextWork.appendingPathComponent("Recovery.json")
+    let nextRecord: [String: Any] = [
+        "schema": 1, "id": UUID().uuidString, "target": installed.path,
+        "installed": try versionRecord(for: nextApp, version: "1.1.3", build: 18),
+        "previous": try versionRecord(for: installed, version: "1.1.3", build: 12)
+    ]
+    try JSONSerialization.data(withJSONObject: nextRecord).write(to: nextJournal)
+    try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: nextJournal.path)
+    let next = try UpdateInstaller.PendingReplacement(target: installed, staged: nextApp, identifier: identifier)
+    try next.swap { _, _ in }
+    let found = archives()
+    expect(found.map(\.version) == ["1.1.2 (4)"] && findBackup()?.previousVersion == "1.1.3 (12)",
+           "A is archived and B remains the only rollback for C")
+    let selected = found[0]
+    func revealURL() -> URL? { UpdateInstaller.verifiedArchiveURL(selected, at: installed) }
+    expect(revealURL() == staged && !files.fileExists(atPath: marker.path),
+           "archive selection resolves the exact old app without marking any completion")
+    expect(UpdateInstaller.verifiedArchiveURL(selected, at: current) == nil,
+           "selection cannot be reused for another installation")
+
+    try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: journal.path)
+    expect(archives().isEmpty && revealURL() == nil, "archive journal must stay private")
+    try writeJournal()
+    let originalID = record["id"]
+    record["id"] = UUID().uuidString
+    try writeJournal()
+    expect(revealURL() == nil, "a different journal invalidates an existing archive selection")
+    record["id"] = originalID
+    try writeJournal()
+    try files.moveItem(at: staged, to: parked)
+    try files.copyItem(at: parked, to: staged)
+    expect(archives().isEmpty && revealURL() == nil, "an archive cannot be replaced by a copy with identical bytes")
+    try files.removeItem(at: staged)
+    try files.createSymbolicLink(at: staged, withDestinationURL: parked)
+    expect(archives().isEmpty && revealURL() == nil, "an archive symlink cannot be revealed")
+    try files.removeItem(at: staged)
+    try files.moveItem(at: parked, to: staged)
+    try Data([0x42]).write(to: executable)
+    expect(archives().isEmpty && revealURL() == nil, "an altered archived executable is rejected")
+    try Data([0x41]).write(to: executable)
+    try files.moveItem(at: installed, to: parked)
+    try files.copyItem(at: parked, to: installed)
+    expect(revealURL() == nil, "replacing the current app also invalidates archive selection")
+    try files.removeItem(at: installed)
+    try files.moveItem(at: parked, to: installed)
+    expect(revealURL() == staged && findBackup()?.needsCompletionNotice == true,
+           "archive checks left both the old copy and current recovery intact")
+    try next.swap(reverting: true) { _, _ in }
+    expect(archives().isEmpty && revealURL() == nil && findBackup()?.previousVersion == "1.1.2 (4)",
+           "rolling C back to B removes A from archives and keeps it available only for rollback")
     try swapFixtures(reverting: true)
     expect(UpdateInstaller.localReplacement(source: staged, target: installed)?.installedVersion == "1.1.2 (4)",
            "automatic rollback restores the original when both copies still match")

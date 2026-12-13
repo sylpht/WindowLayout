@@ -26,6 +26,54 @@ configure_release() {
     fi
 }
 
+# Keep this in sync with UpdateFeed.verify and the installer. A matching
+# codesign identity alone does not make a candidate installable.
+release_build_number() {
+    local build
+    if ! build=$(/usr/bin/plutil -extract CFBundleVersion raw -expect string "$1") \
+        || [[ ! "$build" =~ ^[1-9][0-9]{0,8}$ ]]; then
+        echo "Error: expected a positive 1–9 digit CFBundleVersion in $1." >&2
+        return 1
+    fi
+    printf '%s' "$build"
+}
+
+release_update_key() {
+    local key="${2:-}"
+    if [ -z "$key" ]; then
+        # Legacy builds can predate the signed feed. A malformed field is
+        # different from an absent one, even when it is an empty string.
+        /usr/bin/plutil -type WLUpdatePublicKey "$1" >/dev/null 2>&1 || return 0
+        key=$(/usr/bin/plutil -extract WLUpdatePublicKey raw -expect string "$1") || {
+            echo "Error: WLUpdatePublicKey must be a string in $1." >&2
+            return 1
+        }
+    fi
+    if [[ ! "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] \
+        || [ "$(printf '%s' "$key" | /usr/bin/base64 -D | /usr/bin/base64)" != "$key" ]; then
+        echo 'Error: WLUpdatePublicKey must be the canonical base64 encoding of a 32-byte Ed25519 public key.' >&2
+        return 1
+    fi
+    printf '%s' "$key"
+}
+
+validate_release_metadata() {
+    local build key previous_build previous_key previous="$2/Contents/Info.plist"
+    build=$(release_build_number "$1") || return 1
+    key=$(release_update_key "$1" "${3:-}") || return 1
+    [ -n "$2" ] || return 0
+    previous_build=$(release_build_number "$previous") || return 1
+    if [ "$build" -le "$previous_build" ]; then
+        echo "Error: CFBundleVersion ($build) must exceed the previous build ($previous_build)." >&2
+        return 1
+    fi
+    previous_key=$(release_update_key "$previous") || return 1
+    if [ -n "$previous_key" ] && [ "$key" != "$previous_key" ]; then
+        echo 'Error: WLUpdatePublicKey must match the previous app. Set WL_UPDATE_PUBLIC_KEY before building.' >&2
+        return 1
+    fi
+}
+
 print_release_command() {
     local dmg="$1"
     printf '  gh release create "%s" "%s" --verify-tag --title "%s" --notes-file release-notes.md' \

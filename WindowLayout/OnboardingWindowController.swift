@@ -1,44 +1,39 @@
 import AppKit
 
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
-
     private var permissionTimer: Timer?
     private var isAccessibilityTrusted: () -> Bool = AXIsProcessTrusted
+    private var onRequestSave: () -> Void = {}
     private var displayedTrust: Bool?
-    private var permissionStatusLabel: NSTextField?
-    private var permissionButton: NSButton?
-    private var permissionCard: NSView?
-    private var permissionIcon: NSImageView?
+    private let statusIcon = NSImageView()
+    private let statusTitle = NSTextField(labelWithString: "")
+    private let statusHint = NSTextField(wrappingLabelWithString: "")
+    private let grant = NSButton()
+    private let save = NSButton()
+    private let dismiss = NSButton()
+    private let demo = LayoutDemoView()
+    private let help = NSPopover()
 
-    private static let W: CGFloat = 880
-    private static let H: CGFloat = 600
-    private static let hPad: CGFloat = 40
-    private static let colGap: CGFloat = 40
-    private static var colWidth: CGFloat { (W - 2 * hPad - colGap) / 2 }
-    private static var leftColX: CGFloat { hPad }
-    private static var rightColX: CGFloat { hPad + colWidth + colGap }
-
-    convenience init(isAccessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted) {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Self.W, height: Self.H),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
+    convenience init(isAccessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted,
+                     onRequestSave: (() -> Void)? = nil) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 576, height: 454),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L.s("Приветствие", "Welcome", "欢迎")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
-        window.backgroundColor = .windowBackgroundColor
-        window.center()
-
         self.init(window: window)
         self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.onRequestSave = onRequestSave ?? {
+            (NSApp.delegate as? AppDelegate)?.statusBarController?.requestSaveLayoutFromWelcome()
+        }
         window.delegate = self
         setupContent()
         refreshPermissionState()
-        // Changes in System Settings do not have to start with the Grant button.
-        startPolling()
+        // A user may grant or revoke access without pressing our button.
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.refreshPermissionState()
+        }
     }
 
     deinit { permissionTimer?.invalidate() }
@@ -46,457 +41,324 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         permissionTimer?.invalidate()
         permissionTimer = nil
+        help.close()
     }
 
-    /// Convert top-origin y to AppKit bottom-origin y.
-    private func top(_ topY: CGFloat, _ height: CGFloat) -> CGFloat {
-        Self.H - topY - height
-    }
-
-    private func setupContent() {
-        guard let window, let content = window.contentView else { return }
-
-        // Background blur
-        let effect = NSVisualEffectView(frame: content.bounds)
-        effect.autoresizingMask = [.width, .height]
-        effect.material = .windowBackground
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        content.addSubview(effect)
-
-        addHeroGlow(to: content)
-        addHero(to: content)
-        addLanguageSwitcher(to: content)
-        addDivider(to: content, atTopY: 220)
-
-        // Two-column section labels at the same y, columns side by side.
-        addSectionLabel(L.s("Как это работает", "How it works", "工作原理"),
-                        to: content, atTopY: 234, x: Self.leftColX)
-        addSectionLabel(L.s("Возможности", "Features", "功能"),
-                        to: content, atTopY: 234, x: Self.rightColX)
-
-        addSteps(to: content, startTopY: 262)
-        addFeatures(to: content, startTopY: 262)
-
-        addDivider(to: content, atTopY: 446)
-        addPermissionCard(to: content, topY: 462)
-        addFooter(to: content)
-    }
-
-    // MARK: - Hero glow
-
-    /// Soft radial accent halo behind the app icon. Anchors the icon visually so it
-    /// doesn't float in space.
-    private func addHeroGlow(to content: NSView) {
-        let glowSize: CGFloat = 260
-        let glow = NSView(frame: NSRect(
-            x: (Self.W - glowSize) / 2,
-            y: top(20, glowSize),
-            width: glowSize, height: glowSize
-        ))
-        glow.wantsLayer = true
-        let layer = CAGradientLayer()
-        layer.frame = glow.bounds
-        layer.type = .radial
-        layer.colors = [
-            NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor,
-            NSColor.controlAccentColor.withAlphaComponent(0.10).cgColor,
-            NSColor.controlAccentColor.withAlphaComponent(0).cgColor
-        ]
-        layer.locations = [0.0, 0.5, 1.0]
-        layer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        layer.endPoint = CGPoint(x: 1, y: 1)
-        glow.layer?.addSublayer(layer)
-        content.addSubview(glow)
-    }
-
-    // MARK: - Hero
-
-    private func addHero(to content: NSView) {
-        let W = Self.W
-
-        // App icon
-        let iconSize: CGFloat = 96
-        let iconView = NSImageView(frame: NSRect(
-            x: (W - iconSize) / 2, y: top(44, iconSize),
-            width: iconSize, height: iconSize
-        ))
-        if let path = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
-           let icon = NSImage(contentsOfFile: path) {
-            iconView.image = icon
-        } else {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 72, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)?
-                .withSymbolConfiguration(cfg)
-            iconView.contentTintColor = .controlAccentColor
-        }
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        content.addSubview(iconView)
-
-        // Title
-        let title = NSTextField(labelWithString: L.s(
-            "Добро пожаловать в WindowLayout",
-            "Welcome to WindowLayout",
-            "欢迎使用 WindowLayout"
-        ))
-        title.font = .systemFont(ofSize: 22, weight: .bold)
-        title.textColor = .labelColor
-        title.alignment = .center
-        title.frame = NSRect(x: 20, y: top(156, 28), width: W - 40, height: 28)
-        content.addSubview(title)
-
-        // Subtitle
-        let sub = NSTextField(wrappingLabelWithString: L.s(
-            "Расставил окна один раз — они возвращаются сами, как только подключишь тот же монитор.",
-            "Arrange once — your windows come back the same way every time you reconnect.",
-            "布置一次，重连显示器时窗口自动回到原位。"
-        ))
-        sub.font = .systemFont(ofSize: 13)
-        sub.textColor = .secondaryLabelColor
-        sub.alignment = .center
-        sub.isSelectable = false
-        sub.frame = NSRect(x: 70, y: top(192, 38), width: W - 140, height: 38)
-        content.addSubview(sub)
-    }
-
-    // MARK: - Language switcher
-
-    private func addLanguageSwitcher(to content: NSView) {
-        let popup = NSPopUpButton(frame: NSRect(
-            x: Self.W - 132, y: top(16, 22), width: 116, height: 22
-        ))
-        popup.bezelStyle = .rounded
-        popup.addItems(withTitles: L.Lang.allCases.map(\.displayName))
-        if let idx = L.Lang.allCases.firstIndex(of: L.userPreference) {
-            popup.selectItem(at: idx)
-        }
-        popup.target = self
-        popup.action = #selector(changeLanguage(_:))
-        content.addSubview(popup)
-    }
-
-    // MARK: - Steps
-
-    private func addSteps(to content: NSView, startTopY: CGFloat) {
-        let steps: [(symbol: String, title: String, body: String)] = [
-            (
-                "macwindow.on.rectangle",
-                L.s("Расставь окна",
-                    "Arrange your windows",
-                    "布置好窗口"),
-                L.s("Подключи мониторы и открой приложения так, как привык работать.",
-                    "Plug in your monitors, open your apps, set them up how you like.",
-                    "接好显示器，按你的习惯打开应用。")
-            ),
-            (
-                "square.and.arrow.down.fill",
-                L.s("Сохрани расположение",
-                    "Save the layout",
-                    "保存布局"),
-                L.s("Кликни иконку в статус-баре → «Сохранить». Можно держать несколько — для работы, звонков, отдыха.",
-                    "Click the menu bar icon → Save. Keep several — one for work, one for calls, one for chilling.",
-                    "点击状态栏图标 →「保存」。可保存多个布局——工作、会议、休闲。")
-            ),
-            (
-                "arrow.triangle.2.circlepath",
-                L.s("Уходи и возвращайся",
-                    "Walk away, come back",
-                    "走开，回来"),
-                L.s("Отключил монитор — свернул ноут. Подключил обратно — окна уже на местах.",
-                    "Unplug, roam, plug back in. Windows are exactly where you left them.",
-                    "拔掉显示器带着笔记本走。重新连接时，窗口原样还原。")
-            )
-        ]
-
-        let rowH: CGFloat = 58
-        for (i, item) in steps.enumerated() {
-            addIconRow(to: content,
-                       symbol: item.symbol,
-                       tint: .controlAccentColor,
-                       title: item.title,
-                       body: item.body,
-                       rowTop: startTopY + CGFloat(i) * rowH,
-                       colX: Self.leftColX, colW: Self.colWidth)
-        }
-    }
-
-    // MARK: - Features
-
-    /// Same icon-in-tinted-circle pattern as steps, but each feature uses its own
-    /// hue so the row carries some color variety instead of all-blue.
-    private func addFeatures(to content: NSView, startTopY: CGFloat) {
-        let items: [(symbol: String, tint: NSColor, title: String, body: String)] = [
-            (
-                "icloud.fill", .systemBlue,
-                L.s("iCloud-синхронизация",
-                    "iCloud sync",
-                    "iCloud 同步"),
-                L.s("Расположения переносятся между всеми твоими Маками.",
-                    "Layouts follow you between all your Macs.",
-                    "布局在所有 Mac 之间同步。")
-            ),
-            (
-                "command", .systemIndigo,
-                L.s("Глобальные хоткеи",
-                    "Global hotkeys",
-                    "全局快捷键"),
-                "⌘⇧⌥S — " + L.s("сохранить", "save", "保存")
-                    + " · ⌘⇧⌥R — " + L.s("восстановить", "restore", "还原") + "."
-            ),
-            (
-                "rectangle.stack.fill", .systemPurple,
-                L.s("Дружит со Stage Manager",
-                    "Stage Manager aware",
-                    "支持 Stage Manager"),
-                L.s("Когда он активен, автовосстановление приостанавливается.",
-                    "Auto-restore pauses when Stage Manager is on.",
-                    "Stage Manager 开启时暂停自动还原。")
-            )
-        ]
-
-        let rowH: CGFloat = 58
-        for (i, item) in items.enumerated() {
-            addIconRow(to: content,
-                       symbol: item.symbol,
-                       tint: item.tint,
-                       title: item.title,
-                       body: item.body,
-                       rowTop: startTopY + CGFloat(i) * rowH,
-                       colX: Self.rightColX, colW: Self.colWidth)
-        }
-    }
-
-    // MARK: - Shared icon row
-
-    /// One row of: 36×36 tinted circle with SF Symbol + bold title + secondary body.
-    /// Used by both Steps and Features for visual consistency.
-    /// `colX` and `colW` allow placing the row in either the left or right column.
-    private func addIconRow(to content: NSView, symbol: String, tint: NSColor,
-                            title: String, body: String, rowTop: CGFloat,
-                            colX: CGFloat, colW: CGFloat) {
-        let circleSize: CGFloat = 36
-        let circle = NSView(frame: NSRect(
-            x: colX, y: top(rowTop + 4, circleSize),
-            width: circleSize, height: circleSize
-        ))
-        circle.wantsLayer = true
-        circle.layer?.cornerRadius = circleSize / 2
-        circle.layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-        content.addSubview(circle)
-
-        let iconSize: CGFloat = 18
-        let iconView = NSImageView(frame: NSRect(
-            x: 0, y: (circleSize - iconSize) / 2,
-            width: circleSize, height: iconSize
-        ))
-        let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(cfg)
-        iconView.contentTintColor = tint
-        iconView.imageAlignment = .alignCenter
-        circle.addSubview(iconView)
-
-        let textX = colX + circleSize + 14
-        let textW = colW - circleSize - 14
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = .labelColor
-        titleLabel.frame = NSRect(x: textX, y: top(rowTop + 3, 18), width: textW, height: 18)
-        content.addSubview(titleLabel)
-
-        let bodyLabel = NSTextField(wrappingLabelWithString: body)
-        bodyLabel.font = .systemFont(ofSize: 12)
-        bodyLabel.textColor = .secondaryLabelColor
-        bodyLabel.isSelectable = false
-        bodyLabel.frame = NSRect(x: textX, y: top(rowTop + 23, 30), width: textW, height: 30)
-        content.addSubview(bodyLabel)
-    }
-
-    // MARK: - Permission card
-
-    private func addPermissionCard(to content: NSView, topY: CGFloat) {
-        let cardH: CGFloat = 56
-        let card = NSView(frame: NSRect(
-            x: Self.hPad, y: top(topY, cardH),
-            width: Self.W - 2 * Self.hPad, height: cardH
-        ))
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 12
-        // Tint adjusted dynamically in refreshPermissionState — green when granted,
-        // neutral grey when not.
-        card.layer?.backgroundColor = NSColor(white: 0.5, alpha: 0.10).cgColor
-        content.addSubview(card)
-        permissionCard = card
-
-        let iconSize: CGFloat = 22
-        let lockIcon = NSImageView(frame: NSRect(
-            x: 16, y: (cardH - iconSize) / 2, width: iconSize, height: iconSize
-        ))
-        let iconCfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
-        lockIcon.image = NSImage(systemSymbolName: "lock.shield.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(iconCfg)
-        lockIcon.contentTintColor = .controlAccentColor
-        card.addSubview(lockIcon)
-        permissionIcon = lockIcon
-
-        let permTitle = NSTextField(labelWithString: L.s(
-            "Универсальный доступ",
-            "Accessibility Access",
-            "辅助功能权限"
-        ))
-        permTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        permTitle.textColor = .labelColor
-        permTitle.frame = NSRect(x: 48, y: cardH - 26, width: 240, height: 18)
-        card.addSubview(permTitle)
-
-        let statusLabel = NSTextField(labelWithString: "")
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.frame = NSRect(x: 48, y: 10, width: 300, height: 14)
-        card.addSubview(statusLabel)
-        permissionStatusLabel = statusLabel
-
-        let btn = NSButton(title: L.s("Разрешить", "Grant", "授权"),
-                           target: self, action: #selector(grantPermission))
-        btn.bezelStyle = .rounded
-        btn.controlSize = .regular
-        let btnW: CGFloat = 96
-        let btnH: CGFloat = 26
-        btn.frame = NSRect(x: card.frame.width - btnW - 14, y: (cardH - btnH) / 2,
-                           width: btnW, height: btnH)
-        card.addSubview(btn)
-        permissionButton = btn
-    }
-
-    // MARK: - Footer
-
-    private func addFooter(to content: NSView) {
-        let footerTop: CGFloat = 540
-        let footerH: CGFloat = 32
-
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        let version = NSTextField(labelWithString: "v\(v) · MIT License · Open Source")
-        version.font = .systemFont(ofSize: 11)
-        version.textColor = .tertiaryLabelColor
-        version.frame = NSRect(x: Self.hPad, y: top(footerTop + 6, 16),
-                               width: 260, height: 16)
-        content.addSubview(version)
-
-        let btn = NSButton(title: L.s("Начать", "Get Started", "开始"),
-                           target: self, action: #selector(getStarted))
-        btn.bezelStyle = .rounded
-        btn.keyEquivalent = "\r"
-        btn.controlSize = .large
-        let btnW: CGFloat = 128
-        btn.frame = NSRect(x: Self.W - Self.hPad - btnW,
-                           y: top(footerTop, footerH),
-                           width: btnW, height: footerH)
-        content.addSubview(btn)
-    }
-
-    // MARK: - Section label
-
-    private func addSectionLabel(_ text: String, to content: NSView, atTopY topY: CGFloat,
-                                  x: CGFloat? = nil, width: CGFloat? = nil) {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 11, weight: .medium)
-        label.textColor = .tertiaryLabelColor
-        let fx = x ?? Self.hPad
-        let fw = width ?? (Self.W - 2 * Self.hPad)
-        label.frame = NSRect(x: fx, y: top(topY, 14), width: fw, height: 14)
-        content.addSubview(label)
-    }
-
-    // MARK: - Divider
-
-    private func addDivider(to content: NSView, atTopY topY: CGFloat) {
-        let div = NSBox(frame: NSRect(
-            x: Self.hPad, y: top(topY, 1),
-            width: Self.W - 2 * Self.hPad, height: 1
-        ))
-        div.boxType = .separator
-        content.addSubview(div)
-    }
-
-    // MARK: - Permission logic
-
-    private func refreshPermissionState() {
-        let granted = isAccessibilityTrusted()
-        guard displayedTrust != granted else { return }
-        displayedTrust = granted
-        if granted {
-            permissionStatusLabel?.stringValue = L.s("Разрешено — можно работать",
-                                                     "Granted — you're good to go",
-                                                     "已授权 — 可以开始使用")
-            permissionStatusLabel?.textColor = .systemGreen
-            permissionButton?.isHidden = true
-            // Green tint when granted — calmer, less attention-grabbing.
-            permissionCard?.layer?.backgroundColor =
-                NSColor.systemGreen.withAlphaComponent(0.10).cgColor
-            permissionIcon?.image = NSImage(systemSymbolName: "checkmark.shield.fill",
-                                            accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
-            permissionIcon?.contentTintColor = .systemGreen
-        } else {
-            permissionStatusLabel?.stringValue = L.s(
-                "Нужно, чтобы двигать окна за тебя",
-                "So the app can actually move windows for you",
-                "需要此权限以便替你移动窗口"
-            )
-            permissionStatusLabel?.textColor = .secondaryLabelColor
-            permissionButton?.isHidden = false
-            // Yellow/orange tint when missing — gently flags it as actionable.
-            permissionCard?.layer?.backgroundColor =
-                NSColor.systemOrange.withAlphaComponent(0.12).cgColor
-            permissionIcon?.image = NSImage(systemSymbolName: "lock.shield.fill",
-                                            accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
-            permissionIcon?.contentTintColor = .systemOrange
-        }
-    }
-
-    @objc private func grantPermission() {
-        let opts = [kAXTrustedCheckOptionPrompt.takeRetainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-        NSWorkspace.shared.open(url)
-    }
-
-    private func startPolling() {
-        permissionTimer?.invalidate()
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.refreshPermissionState()
-        }
-    }
+    func windowDidBecomeKey(_ notification: Notification) { refreshPermissionState() }
 
     func present() {
         NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
         window?.center()
+        window?.makeKeyAndOrderFront(nil)
         refreshPermissionState()
+        demo.showExample()
     }
 
-    @objc private func getStarted() {
-        window?.close()
+    private func setupContent() {
+        guard let content = window?.contentView else { return }
+        let icon = NSImageView()
+        icon.image = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+            .flatMap { NSImage(contentsOf: $0) } ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        let brand = NSTextField(labelWithString: "WindowLayout")
+        brand.font = .systemFont(ofSize: 16, weight: .semibold)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
+        let metadata = NSTextField(labelWithString: "v\(version) · " + L.s("сборка \(build)", "build \(build)", "构建 \(build)"))
+        metadata.font = .systemFont(ofSize: 11)
+        metadata.textColor = .secondaryLabelColor
+
+        let language = NSPopUpButton()
+        language.addItems(withTitles: L.Lang.allCases.map(\.displayName))
+        language.selectItem(at: L.Lang.allCases.firstIndex(of: L.userPreference) ?? 0)
+        language.setAccessibilityLabel(L.s("Язык", "Language", "语言"))
+        language.target = self
+        language.action = #selector(changeLanguage(_:))
+        let tips = NSButton(title: "", target: self, action: #selector(showHelp(_:)))
+        tips.bezelStyle = .helpButton
+        tips.setAccessibilityLabel(L.s("Помощь", "Help", "帮助"))
+
+        let title = NSTextField(labelWithString: L.s(
+            "Окна на своих местах", "Your windows, back in place", "让窗口回到原位"))
+        title.font = .systemFont(ofSize: 22, weight: .bold)
+        let intro = NSTextField(wrappingLabelWithString: L.s(
+            "Расставь окна и сохрани их расположение. Чтобы вернуть окна на место, выбери сохранённый вариант в меню WindowLayout.",
+            "Arrange your open windows and save the layout. To put them back in place, choose the saved layout from the WindowLayout menu.",
+            "排列已打开的窗口并保存布局。下次从 WindowLayout 菜单选择该布局，即可让窗口回到原位。"))
+        intro.alignment = .center
+        intro.textColor = .secondaryLabelColor
+        intro.font = .systemFont(ofSize: 13)
+
+        statusTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        statusHint.font = .systemFont(ofSize: 12)
+        statusHint.textColor = .secondaryLabelColor
+        let status = NSStackView(views: [statusTitle, statusHint])
+        status.orientation = .vertical
+        status.alignment = .leading
+        status.spacing = 3
+        let divider = NSBox()
+        divider.boxType = .separator
+
+        grant.title = L.s("Настроить доступ…", "Set Up Access…", "设置权限…")
+        grant.action = #selector(grantPermission)
+        save.title = L.s("Сохранить расположение…", "Save a Layout…", "保存布局…")
+        save.action = #selector(requestSave)
+        dismiss.action = #selector(cancelOperation(_:))
+        dismiss.keyEquivalent = "\u{1b}"
+        for button in [grant, save, dismiss] {
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+            button.target = self
+        }
+        let actions = NSStackView(views: [dismiss, grant, save])
+        actions.spacing = 10
+        actions.detachesHiddenViews = true
+        for view in [icon, brand, metadata, language, tips, demo, title, intro, divider, statusIcon, status, actions] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),
+            icon.topAnchor.constraint(equalTo: content.topAnchor, constant: 2),
+            icon.widthAnchor.constraint(equalToConstant: 44),
+            icon.heightAnchor.constraint(equalToConstant: 44),
+            brand.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            brand.topAnchor.constraint(equalTo: icon.topAnchor, constant: 3),
+            metadata.leadingAnchor.constraint(equalTo: brand.leadingAnchor),
+            metadata.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 2),
+            tips.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -26),
+            tips.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            language.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            language.trailingAnchor.constraint(equalTo: tips.leadingAnchor, constant: -10),
+            demo.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 26),
+            demo.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -26),
+            demo.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 14),
+            demo.heightAnchor.constraint(equalToConstant: 166),
+            title.topAnchor.constraint(equalTo: demo.bottomAnchor, constant: 16),
+            title.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            intro.leadingAnchor.constraint(equalTo: demo.leadingAnchor, constant: 12),
+            intro.trailingAnchor.constraint(equalTo: demo.trailingAnchor, constant: -12),
+            intro.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 6),
+            divider.topAnchor.constraint(equalTo: demo.bottomAnchor, constant: 95),
+            divider.leadingAnchor.constraint(equalTo: demo.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: demo.trailingAnchor),
+            statusIcon.leadingAnchor.constraint(equalTo: demo.leadingAnchor),
+            statusIcon.centerYAnchor.constraint(equalTo: status.centerYAnchor),
+            statusIcon.widthAnchor.constraint(equalToConstant: 24),
+            statusIcon.heightAnchor.constraint(equalToConstant: 24),
+            status.leadingAnchor.constraint(equalTo: statusIcon.trailingAnchor, constant: 12),
+            status.trailingAnchor.constraint(equalTo: demo.trailingAnchor),
+            status.centerYAnchor.constraint(equalTo: divider.centerYAnchor, constant: 35),
+            statusHint.widthAnchor.constraint(equalTo: status.widthAnchor),
+            actions.trailingAnchor.constraint(equalTo: demo.trailingAnchor),
+            actions.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20)
+        ])
     }
 
-    /// Esc closes the window (NSWindowController routes cancelOperation: here).
-    @objc override func cancelOperation(_ sender: Any?) {
-        window?.close()
+    private func refreshPermissionState() {
+        let trusted = isAccessibilityTrusted()
+        guard displayedTrust != trusted else { return }
+        displayedTrust = trusted
+        statusTitle.stringValue = trusted
+            ? L.s("Универсальный доступ разрешён", "Accessibility is enabled", "已获得辅助功能权限")
+            : L.s("Нужен Универсальный доступ", "Accessibility access needed", "需要辅助功能权限")
+        statusHint.stringValue = trusted
+            ? L.s("Сохранить расположение можно и позже через значок в строке меню.",
+                  "You can also save a layout later from the menu bar icon.",
+                  "也可以稍后从菜单栏图标保存布局。")
+            : L.s("Чтобы двигать окна, включи WindowLayout в настройках macOS и вернись сюда.",
+                  "To move windows, enable WindowLayout in macOS Settings and return here.",
+                  "请在 macOS 设置中启用 WindowLayout 后返回此处，以便移动窗口。")
+        statusIcon.image = NSImage(systemSymbolName: trusted ? "checkmark.shield.fill" : "lock.shield.fill",
+                                   accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 18, weight: .medium))
+        statusIcon.contentTintColor = trusted ? .systemGreen : .systemOrange
+        dismiss.title = trusted ? L.s("Закрыть", "Close", "关闭") : L.s("Позже", "Later", "稍后")
+        grant.isHidden = trusted
+        save.isHidden = !trusted
+        (trusted ? grant : save).keyEquivalent = ""
+        (trusted ? save : grant).keyEquivalent = "\r"
     }
+
+    @objc private func grantPermission() {
+        refreshPermissionState()
+        guard displayedTrust == false else { return }
+        (NSApp.delegate as? AppDelegate)?.showAccessGuide()
+    }
+
+    @objc private func requestSave() {
+        refreshPermissionState()
+        guard displayedTrust == true else { return }
+        window?.close()
+        onRequestSave()
+    }
+
+    @objc override func cancelOperation(_ sender: Any?) { window?.close() }
 
     @objc private func changeLanguage(_ sender: NSPopUpButton) {
         let idx = sender.indexOfSelectedItem
-        guard idx >= 0 && idx < L.Lang.allCases.count else { return }
+        guard L.Lang.allCases.indices.contains(idx) else { return }
         L.userPreference = L.Lang.allCases[idx]
-
         let delegate = NSApp.delegate as? AppDelegate
         delegate?.statusBarController?.refreshMenu()
-
+        delegate?.refreshAccessWindows()
         window?.close()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            delegate?.showOnboarding()
+        DispatchQueue.main.async { delegate?.showOnboarding() }
+    }
+
+    @objc private func showHelp(_ sender: NSButton) {
+        if help.isShown { help.close(); return }
+        let note = NSTextField(wrappingLabelWithString: L.s(
+            "⌘⇧⌥S сохраняет окна, ⌘⇧⌥R возвращает их.\n\nДля выбора отдельных окон открой предпросмотр в меню WindowLayout.\n\nStage Manager приостанавливает автовосстановление.",
+            "⌘⇧⌥S saves your layout. ⌘⇧⌥R restores it.\n\nTo select individual windows, open the preview in the WindowLayout menu.\n\nStage Manager pauses automatic restore.",
+            "按 ⌘⇧⌥S 保存布局，按 ⌘⇧⌥R 还原。\n\n在 WindowLayout 菜单中打开预览，即可选择单个窗口。\n\n台前调度会暂停自动还原。"))
+        let controller = NSViewController()
+        controller.view = NSView()
+        controller.view.addSubview(note)
+        note.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            note.widthAnchor.constraint(equalToConstant: 274),
+            note.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 16),
+            note.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -16),
+            note.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 16),
+            note.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor, constant: -16)
+        ])
+        controller.preferredContentSize = controller.view.fittingSize
+        help.contentViewController = controller
+        help.behavior = .transient
+        help.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+    }
+}
+
+/// Local illustration only. No real windows, screen contents or AX objects are involved.
+private final class LayoutDemoView: NSView {
+    private let tiles = [Tile(symbol: "safari.fill", color: .systemBlue),
+                         Tile(symbol: "note.text", color: .systemOrange),
+                         Tile(symbol: "envelope.fill", color: .systemIndigo)]
+    private let replay = NSButton()
+    private var arranged = true
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for tile in tiles { addSubview(tile) }
+        setAccessibilityLabel(L.s("Пример восстановления трёх окон", "Example of restoring three windows", "还原三个窗口的示例"))
+        replay.bezelStyle = .rounded
+        replay.controlSize = .small
+        replay.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        replay.imagePosition = .imageLeading
+        replay.target = self
+        replay.action = #selector(replayExample)
+        replay.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(replay)
+        NSLayoutConstraint.activate([
+            replay.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            replay.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            replay.widthAnchor.constraint(lessThanOrEqualToConstant: 112),
+            replay.heightAnchor.constraint(equalToConstant: 26)
+        ])
+        updateReplayLabel()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var desktop: CGRect {
+        CGRect(x: bounds.midX - 122, y: bounds.midY - 68, width: 244, height: 136)
+    }
+
+    private func positions(arranged: Bool) -> [CGRect] {
+        let frames = arranged
+            ? [CGRect(x: 8, y: 8, width: 138, height: 110),
+               CGRect(x: 152, y: 66, width: 84, height: 52),
+               CGRect(x: 152, y: 8, width: 84, height: 52)]
+            : [CGRect(x: 28, y: 20, width: 138, height: 98),
+               CGRect(x: 105, y: 50, width: 84, height: 52),
+               CGRect(x: 80, y: 10, width: 84, height: 52)]
+        return frames.map { $0.offsetBy(dx: desktop.minX, dy: desktop.minY) }
+    }
+
+    override func layout() {
+        super.layout()
+        for (tile, frame) in zip(tiles, positions(arranged: arranged)) { tile.frame = frame }
+    }
+
+    private func updateReplayLabel() {
+        let label = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? (arranged ? L.s("До", "Show before", "显示还原前") : L.s("После", "Show after", "显示还原后"))
+            : L.s("Повторить пример", "Replay example", "重播示例")
+        replay.title = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? label : L.s("Повторить", "Replay", "重播")
+        replay.toolTip = label
+        replay.setAccessibilityLabel(label)
+    }
+
+    @objc private func replayExample() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            arranged.toggle()
+            needsLayout = true
+            updateReplayLabel()
+        } else {
+            showExample()
+        }
+    }
+
+    func showExample() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        layoutSubtreeIfNeeded()
+        arranged = true
+        for (tile, frame) in zip(tiles, positions(arranged: false)) { tile.frame = frame }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.95
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.58, 0, 0.24, 1)
+            for (tile, frame) in zip(tiles, positions(arranged: true)) { tile.animator().frame = frame }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let backdrop = NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14)
+        NSGradient(starting: NSColor.systemBlue.withAlphaComponent(0.13),
+                   ending: NSColor.systemIndigo.withAlphaComponent(0.07))?.draw(in: backdrop, angle: -32)
+        let screen = NSBezierPath(roundedRect: desktop, xRadius: 9, yRadius: 9)
+        NSColor.systemBlue.withAlphaComponent(0.20).setFill()
+        screen.fill()
+        NSColor.labelColor.withAlphaComponent(0.5).setStroke()
+        screen.lineWidth = 2
+        screen.stroke()
+        NSColor.secondaryLabelColor.setFill()
+        NSBezierPath(roundedRect: CGRect(x: desktop.midX - 133, y: desktop.minY - 4, width: 266, height: 4),
+                     xRadius: 2, yRadius: 2).fill()
+    }
+
+    private final class Tile: NSView {
+        let icon = NSImageView()
+
+        init(symbol: String, color: NSColor) {
+            super.init(frame: .zero)
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 20, weight: .medium))
+            icon.contentTintColor = color
+            addSubview(icon)
+            wantsLayer = true
+            layer?.shadowColor = NSColor.black.cgColor
+            layer?.shadowOpacity = 0.14
+            layer?.shadowRadius = 3
+            layer?.shadowOffset = CGSize(width: 0, height: -1)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layout() {
+            super.layout()
+            icon.frame = NSRect(x: bounds.midX - 14, y: bounds.midY - 18, width: 28, height: 28)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.controlBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+            for (i, color) in [NSColor.systemRed, .systemOrange, .systemGreen].enumerated() {
+                color.setFill()
+                NSBezierPath(ovalIn: CGRect(x: 6 + i * 6, y: Int(bounds.height) - 9, width: 4, height: 4)).fill()
+            }
         }
     }
 }

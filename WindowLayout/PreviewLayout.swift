@@ -33,12 +33,45 @@ struct PreviewLayout {
         return profile.windows.indices.filter { $0 != focused } + (focused.map { [$0] } ?? [])
     }
 
-    /// Pick the visible topmost rectangle; overlapping/identical records remain
-    /// independently selectable from the native list.
+    /// A display has a separate title strip. Clip spanning windows on each
+    /// display *before* scaling so they never cover titles or fill desktop gaps.
+    struct Display {
+        let index: Int
+        let source: CGRect
+        let frame: CGRect
+        let title: CGRect?
+        let desktop: CGRect
+
+        func tile(for window: CGRect) -> CGRect? {
+            guard PreviewLayout.valid(window) else { return nil }
+            let visible = source.intersection(window)
+            guard PreviewLayout.valid(visible) else { return nil }
+            let rect = Geometry.denormalize(Geometry.normalize(visible, in: source), in: desktop)
+            let gap = min(1, rect.width / 8, rect.height / 8)
+            return rect.insetBy(dx: gap, dy: gap)
+        }
+    }
+
+    func displays(in canvas: CGRect) -> [Display] {
+        screens.enumerated().compactMap { index, source in
+            guard let projected = projected(source, into: canvas) else { return nil }
+            let gap = min(3, projected.width / 12, projected.height / 12)
+            let frame = projected.insetBy(dx: gap, dy: gap)
+            let interior = frame.insetBy(dx: gap, dy: gap)
+            let height: CGFloat = interior.height >= 42 && interior.width >= 36 ? 18 : 0
+            let (title, desktop) = interior.divided(atDistance: height, from: .minYEdge)
+            return Display(index: index, source: source, frame: frame,
+                           title: height > 0 ? title : nil, desktop: desktop)
+        }
+    }
+
+    /// Hit-test the same rectangles and z-order used by the renderer.
     func windowIndex(at point: CGPoint, in canvas: CGRect, focusedIndex: Int?) -> Int? {
-        guard canvas.contains(point) else { return nil }
+        guard canvas.contains(point),
+              let display = displays(in: canvas).last(where: { $0.frame.contains(point) }),
+              display.desktop.contains(point) else { return nil }
         return drawingOrder(focusedIndex: focusedIndex).reversed().first { index in
-            projected(profile.windows[index].frame, into: canvas)?.contains(point) == true
+            display.tile(for: profile.windows[index].frame)?.contains(point) == true
         }
     }
 

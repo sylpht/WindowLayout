@@ -5,7 +5,7 @@ the GitHub release tag are separate: app `1.1.3`, build `7` can be distributed a
 `v1.1.3-rc.3`. The builder requires an explicit `--tag`; it never infers a stable
 release from `Info.plist`.
 
-`v1.1.3-rc.1`, `v1.1.3-rc.2` and `v1.1.3-rc.3` are already published. Use a new tag
+Candidates through `v1.1.3-rc.4` have already been published. Use a new tag
 and build number for their successor. Preserve existing tags and release assets.
 
 Keep the signing identifier `com.windowlayout.app` on both distribution paths.
@@ -36,9 +36,12 @@ release catches what CI cannot.
    **Notes**, **Calendar**. Arrange them as three non-overlapping
    windows on whichever monitor.
 2. Click the WindowLayout menu bar icon → **Save New Layout…** → name it `smoke`.
-3. Drag each window to a new corner — anywhere different.
+3. Drag each window to a new corner. Also resize at least two windows by a
+   noticeable amount. Keep a record of the saved positions and sizes.
 4. Menu bar → click `smoke` row to restore.
-5. **Verify all three windows snapped back** to your saved positions.
+5. **Verify all three windows returned to their saved positions and sizes**
+   after the animations finish. Repeat with only one window selected and
+   verify the others stay where you put them.
    - If any window stayed put → restore is broken.
    - If you see an alert about empty layouts → save is broken.
    - If the icon flashed but placement is wrong → inspect the AX/readback
@@ -60,36 +63,41 @@ tests or CI is not a substitute for confirming live restoration.
 
 ```bash
 plutil -replace CFBundleShortVersionString -string "1.1.3" WindowLayout/Info.plist
-plutil -replace CFBundleVersion -string "14" WindowLayout/Info.plist
+plutil -replace CFBundleVersion -string "20" WindowLayout/Info.plist
 ```
 
-Choose a new tag such as `v1.1.3-rc.4` for the next candidate. Its numeric part must
+Choose a new tag such as `v1.1.3-rc.5` for the next candidate. Its numeric part must
 match `CFBundleShortVersionString`. Increment `CFBundleVersion` for every new
-distributed build, even when its numeric version is unchanged. The examples
-below prepare that candidate, not a stable `v1.1.3`.
+distributed build, even when its numeric version is unchanged. Build 20 is a local
+test build. If the candidate differs from that build, increment its number again.
 
 Before publishing, date the matching `CHANGELOG.md` entry and prepare
 `release-notes.md` with the changes, validation and unresolved limitations.
 
 ## 2. Tests + release build
 
+For a normal update, verify the previous official DMG checksum and mount the
+image read-only. Set `WL_PREVIOUS_APP` to the enclosed application. Use the
+existing signing identity and the same public update key. For the local
+certificate used by RC4, the following commands prepare the next candidate.
+
 ```bash
+set -e
 ./run_tests.sh
-WL_RELEASE_TAG=v1.1.3-rc.4
-export WL_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-./make_release.sh --tag "$WL_RELEASE_TAG" --identity-migration --dry-run
-./make_release.sh --tag "$WL_RELEASE_TAG" --identity-migration
+bash Tests/onboarding_permission.sh
+WL_RELEASE_TAG=v1.1.3-rc.5
+export WL_SIGN_IDENTITY="WindowLayout Local Release"
+: "${WL_PREVIOUS_APP:?Set the path to the previous verified application}"
+WL_UPDATE_PUBLIC_KEY=$(plutil -extract WLUpdatePublicKey raw -expect string "$WL_PREVIOUS_APP/Contents/Info.plist")
+export WL_UPDATE_PUBLIC_KEY
+./make_release.sh --tag "$WL_RELEASE_TAG" --previous-app "$WL_PREVIOUS_APP" --dry-run
+./make_release.sh --tag "$WL_RELEASE_TAG" --previous-app "$WL_PREVIOUS_APP"
 ```
 
-Unpaid lane: the same commands with a local identity instead, e.g.
-`WL_SIGN_IDENTITY="WindowLayout Local Release"`. The resulting DMG is
-immediately distributable (no notarization step), and for a stable release the
-cask checksum can be finalized right away with `--update-cask`.
-
-Paid lane only: follow CONTRIBUTING.md to sign, notarize and staple this exact
-DMG. Continue only after notarization reports **Accepted** and stapler validation
-succeeds; the unpaid lane skips these steps entirely. Then compute the checksums
-for the completed distribution artifact.
+The local certificate does not provide Apple notarization. Disclose this in
+the release notes. For Developer ID, follow CONTRIBUTING.md to sign, notarize
+and staple the exact DMG before computing its checksums. Verify that
+notarization reports **Accepted** and stapler validation succeeds.
 
 ```bash
 (cd release && shasum -a 256 WindowLayout.dmg > SHA256SUMS)
@@ -101,13 +109,15 @@ without invoking the SDK/build tools or changing files. A prerelease never edits
 `homebrew-tap/Casks/windowlayout.rb`; requesting `--update-cask` for it is an error.
 
 Normal builds require `WL_SIGN_IDENTITY`. A dry run can plan without a certificate.
-The example selects the first Developer ID transition explicitly. For later
-updates, replace `--identity-migration` with `--previous-app` and the previous
-distributed app's path. Exactly one of these options is required to build.
+With `--previous-app`, both the plan and build require a higher bundle build
+number and preservation of any existing public update key. Use
+`--identity-migration` only for a deliberate signing identity transition.
+It skips continuity checks, so verify the update key and build number separately.
+Exactly one of these options is required for a signed distribution build.
 Relative paths are resolved from the caller's working directory. Ad-hoc mode
 rejects both continuity options.
 For intentional ad-hoc diagnostics, unset `WL_SIGN_IDENTITY` and supply `--ad-hoc`.
-The resulting app has a per-build identity and may need renewed Accessibility.
+A bare `WL_SIGN_IDENTITY=-` is rejected. The diagnostic app has a per-build identity and may need renewed Accessibility.
 For a stable release use `--tag v1.1.3`. Developer ID builds reject `--update-cask`
 because the checksum changes during container signing and stapling. Update the
 stable cask from the final notarized DMG as described below.
@@ -151,7 +161,7 @@ Also perform the existing-grant A-to-B update test above. Verification of issue
 
 ```bash
 git add WindowLayout/Info.plist CHANGELOG.md release-notes.md
-git commit -m "Prepare v1.1.3-rc.4"
+git commit -m "Prepare v1.1.3-rc.5"
 ```
 
 Push the change through a pull request. Wait for CI **and the repository's code
@@ -159,16 +169,16 @@ review** to finish before merging. Then tag the exact merged, tested source
 commit; verify that the packaged app was built from the same source tree.
 
 ```bash
-git tag -a v1.1.3-rc.4 -m "WindowLayout v1.1.3-rc.4" <tested-commit-sha>
-git push origin v1.1.3-rc.4
+git tag -a v1.1.3-rc.5 -m "WindowLayout v1.1.3-rc.5" <tested-commit-sha>
+git push origin v1.1.3-rc.5
 ```
 
 ## 4. GitHub Release
 
 ```bash
-gh release create v1.1.3-rc.4 release/WindowLayout.dmg release/SHA256SUMS \
+gh release create v1.1.3-rc.5 release/WindowLayout.dmg release/SHA256SUMS \
   --verify-tag --prerelease --latest=false \
-  --title "v1.1.3-rc.4" --notes-file release-notes.md
+  --title "v1.1.3-rc.5" --notes-file release-notes.md
 ```
 
 The builder prints the base publish command using the complete supplied tag even
@@ -207,12 +217,12 @@ git push
 ## 6. Post-release sanity check
 
 ```bash
-gh release view v1.1.3-rc.4 --json isDraft,isPrerelease,tagName,assets
+gh release view v1.1.3-rc.5 --json isDraft,isPrerelease,tagName,assets
 RC_CHECK_DIR=$(mktemp -d /tmp/WindowLayout-rc-check.XXXXXX)
 curl -fL --output "$RC_CHECK_DIR/WindowLayout.dmg" \
-  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.4/WindowLayout.dmg
+  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.5/WindowLayout.dmg
 curl -fL --output "$RC_CHECK_DIR/SHA256SUMS" \
-  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.4/SHA256SUMS
+  https://github.com/sylpht/WindowLayout/releases/download/v1.1.3-rc.5/SHA256SUMS
 (cd "$RC_CHECK_DIR" && shasum -a 256 -c SHA256SUMS)
 cmp release/WindowLayout.dmg "$RC_CHECK_DIR/WindowLayout.dmg"
 ```
@@ -248,7 +258,8 @@ bundle ID and code signing identity. WindowLayout checks the update archive
 against the signed manifest and compares the old and new app signatures.
 
 Generate the manifest from the **final** DMG and the exact app it contains,
-after any notarization and stapling. Mount the final DMG read-only to obtain
+after any notarization and stapling. The signer checks that the private key
+corresponds to the application’s embedded update key. Mount the final DMG read-only to obtain
 the app path. Use the stable release tag and an explicit future UTC expiry.
 For example, for release `v1.1.4`:
 

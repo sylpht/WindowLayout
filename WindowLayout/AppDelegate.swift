@@ -5,13 +5,13 @@ import ServiceManagement
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     var statusBarController: StatusBarController?
+    private var accessWindow: AccessGuideWindowController?
     private var onboardingController: OnboardingWindowController?
     /// Observer token for the onboarding window's willClose. Stored so we can
     /// remove the previous observer before showOnboarding() registers a new one
     /// — otherwise each language switch leaks an observer bound to a dead window.
     private var onboardingCloseObserver: NSObjectProtocol?
     private var autoRestorePreferenceObserver: NSObjectProtocol?
-    private var manualRestoreObserver: NSObjectProtocol?
     private lazy var restoreScheduler = RestoreScheduler(
         isEnabled: { UserDefaults.standard.bool(forKey: "autoRestore") },
         currentSignature: { DisplayConfiguration.current().signature },
@@ -27,7 +27,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     )
     private lazy var restoreLifecycle = RestoreLifecycle(
         scheduler: restoreScheduler,
-        currentSignature: { DisplayConfiguration.current().signature }
+        currentSignature: { DisplayConfiguration.current().signature },
+        cancelFrameWork: { LayoutManager.shared.cancelPendingRestore() }
     )
     /// Track signature, not just count — hot-swapping one display for another
     /// keeps the count the same but produces a different signature, and the user
@@ -57,6 +58,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         lastSignature = DisplayConfiguration.current().signature
         statusBarController = StatusBarController()
+        LayoutManager.shared.onRestoreVerified = { [weak self] in
+            self?.statusBarController?.refreshMenu()
+            self?.statusBarController?.showManualOperationFeedback()
+        }
         observeScreenParameters()
         observeAutoRestorePreference()
         installDisplayReconfigurationCallback()
@@ -69,14 +74,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor
     private func showStandardStartupUI() {
         if isFirstLaunch {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 self?.showOnboarding()
             }
         } else if !AXIsProcessTrusted() {
-            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            AXIsProcessTrustedWithOptions(opts)
+            // A Finder replacement has no update receipt. Never assume why AX denied access.
+            showAccessGuide()
         }
     }
 
@@ -138,6 +144,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        refreshAccessWindows()
+    }
+
+    @MainActor
+    var standaloneAccessGuide: AccessGuide? { accessWindow?.guide }
+
+    @MainActor
+    func showAccessGuide() {
+        if UpdateMenuController.shared.focusVisibleCompletion() { return }
+        if accessWindow?.window?.isVisible != true {
+            accessWindow = AccessGuideWindowController()
+        }
+        accessWindow?.guide.setCheckingUpdates(UpdateMenuController.shared.checkingUpdates)
+        accessWindow?.present()
+    }
+
+    @MainActor
+    func closeAccessGuide() {
+        accessWindow?.close()
+        accessWindow = nil
+    }
+
+    @MainActor
+    func refreshAccessWindows() {
+        if accessWindow?.window?.isVisible == true { accessWindow?.refreshAccess() }
         UpdateMenuController.shared.refreshCompletionAccess()
     }
 
@@ -197,17 +228,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observeAutoRestorePreference() {
-        manualRestoreObserver = NotificationCenter.default.addObserver(
-            forName: LayoutManager.willRestoreManuallyNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.restoreScheduler.cancelPending()
-        }
         autoRestorePreferenceObserver = NotificationCenter.default.addObserver(
             forName: RestoreScheduler.preferenceDidChangeNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
             self?.restoreScheduler.preferenceDidChange()
+            if !UserDefaults.standard.bool(forKey: "autoRestore") {
+                LayoutManager.shared.cancelPendingRestore(automaticOnly: true)
+            }
         }
     }
 
@@ -224,6 +252,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let token = delegate.snapshotGate.begin() else { return }
             DispatchQueue.main.async {
+                LayoutManager.shared.cancelPendingRestore()
                 delegate.autoSnapshotBeforeChange(token: token)
             }
         }, ptr)
@@ -249,9 +278,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.lastAXState = current
                 Log.info("Accessibility permission changed: \(current ? "granted" : "revoked")")
                 self.statusBarController?.refreshMenu()
-                self.restoreLifecycle.accessibilityDidChange(trusted: current)
-                Task { @MainActor in UpdateMenuController.shared.refreshCompletionAccess() }
             }
+            // The lifecycle also observes manual commands between UI polls.
+            self.restoreLifecycle.accessibilityDidChange(trusted: current)
+            // A focus refresh may have seen a transient grant between two ticks.
+            Task { @MainActor [weak self] in self?.refreshAccessWindows() }
         }
     }
 
@@ -268,9 +299,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         restoreLifecycle.shutdown()
         axPollTimer?.invalidate()
         if let observer = autoRestorePreferenceObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = manualRestoreObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         // Drain any in-flight iCloud push before termination — saving a layout then
@@ -292,9 +320,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             keyCode: UInt32(kVK_ANSI_S),
             modifiers: modCmdShiftOpt
         ) { [weak self] in
-            let name = LayoutManager.shared.suggestedNameForNewLayout()
-            LayoutManager.shared.saveCurrentLayout(name: name)
-            self?.statusBarController?.showManualOperationFeedback()
+            self?.statusBarController?.saveLayout(named: LayoutManager.shared.suggestedNameForNewLayout())
         }
 
         // ⌘⇧⌥R → restore most-recent layout for current setup

@@ -7,6 +7,81 @@ private func lifecycle(_ f: RestoreSchedulerFixture, center: NotificationCenter)
 }
 
 func runRestoreLifecycleTests(_ test: (String, () -> Bool) -> Void) {
+    test("Lifecycle — cancel in-flight frame writes on sleep, wake, revocation, display change and exit") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        var cancelled = 0
+        let lifecycle = RestoreLifecycle(scheduler: f.scheduler, currentSignature: { f.signature },
+                                         isAccessibilityTrusted: { true }, center: center,
+                                         cancelFrameWork: { cancelled += 1 })
+        lifecycle.start(isFirstLaunch: true)
+        lifecycle.accessibilityDidChange(trusted: true)
+        guard cancelled == 0 else { return false }
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        guard cancelled == 1 else { return false }
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        guard cancelled == 2 else { return false }
+        lifecycle.accessibilityDidChange(trusted: false)
+        guard cancelled == 3 else { return false }
+        lifecycle.displayDidChange(signature: f.signature)
+        guard cancelled == 4 else { return false }
+        lifecycle.shutdown()
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        return cancelled == 5
+    }
+    func manualRestore() {
+        NotificationCenter.default.post(name: LayoutManager.willRestoreManuallyNotification, object: nil)
+    }
+    test("Manual selection before the grant poll suppresses full retries until the next grant") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        f.trusted = false
+        let lifecycle = lifecycle(f, center: center)
+        defer { lifecycle.shutdown() }
+        lifecycle.start(isFirstLaunch: false)
+        f.trusted = true
+        manualRestore()
+        lifecycle.accessibilityDidChange(trusted: true)
+        lifecycle.accessibilityDidChange(trusted: true)
+        guard f.jobs.isEmpty else { return false }
+        f.trusted = false
+        lifecycle.accessibilityDidChange(trusted: false)
+        f.trusted = true
+        lifecycle.accessibilityDidChange(trusted: true)
+        return f.jobs.map(\.delay) == [2.5, 6, 14]
+    }
+    test("Manual selection after the grant poll cancels all retries but preserves wake and display triggers") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        f.trusted = false
+        let lifecycle = lifecycle(f, center: center)
+        defer { lifecycle.shutdown() }
+        lifecycle.start(isFirstLaunch: false)
+        f.trusted = true
+        lifecycle.accessibilityDidChange(trusted: true)
+        manualRestore()
+        lifecycle.accessibilityDidChange(trusted: true)
+        for job in f.jobs { f.uptime = 100 + job.delay; job.action() }
+        guard f.jobs.count == 3, f.jobs.allSatisfy(\.cancelled), f.restores == 0 else { return false }
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        guard f.jobs.count == 6 else { return false }
+        manualRestore()
+        f.signature = "display-B"
+        lifecycle.displayDidChange(signature: f.signature)
+        return f.jobs.count == 9 && f.jobs.prefix(6).allSatisfy(\.cancelled)
+    }
+    test("Manual restore denied before the poll cannot consume a future grant") {
+        let f = RestoreSchedulerFixture(), center = NotificationCenter()
+        f.trusted = false
+        let lifecycle = lifecycle(f, center: center)
+        defer { lifecycle.shutdown() }
+        lifecycle.start(isFirstLaunch: false)
+        manualRestore()
+        f.trusted = true
+        lifecycle.accessibilityDidChange(trusted: true)
+        guard f.jobs.count == 3 else { return false }
+        lifecycle.shutdown()
+        f.scheduler.schedule(for: f.signature)
+        manualRestore()
+        return f.jobs.suffix(3).allSatisfy { !$0.cancelled }
+    }
     test("Display snapshot — per-display begin callbacks share one capture") {
         let gate = DisplaySnapshotGate()
         guard let first = gate.begin() else { return false }

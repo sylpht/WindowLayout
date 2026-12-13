@@ -99,6 +99,10 @@ if [ "$ad_hoc" = 1 ]; then
     IDENTITY=-
 elif [ -n "$IDENTITY" ]; then
     case "$IDENTITY" in
+        -)
+            echo 'Error: WL_SIGN_IDENTITY=- requires explicit --ad-hoc for diagnostics.' >&2
+            exit 1
+            ;;
         'Developer ID Application:'*) ;;
         'Apple Development:'*)
             echo 'Error: Apple Development identities are for local development; use a Developer ID Application certificate, a local self-signed code-signing identity or --ad-hoc.' >&2
@@ -121,6 +125,7 @@ if [ "$UPDATE_CASK" = 1 ] && [ "$ad_hoc" = 0 ] && [ "$LOCAL_IDENTITY" = 0 ]; the
     echo 'Error: update the cask from the final DMG checksum after signing, notarization and stapling; see RELEASE.md.' >&2
     exit 1
 fi
+validate_release_metadata WindowLayout/Info.plist "$previous_app" "${WL_UPDATE_PUBLIC_KEY:-}"
 
 OUT="release"
 DMG="$OUT/WindowLayout.dmg"
@@ -182,13 +187,18 @@ SOURCES=(
   WindowLayout/DisplayProfile.swift
   WindowLayout/iCloudSync.swift
   WindowLayout/RestoreDiagnostics.swift
+  WindowLayout/RestoreFramePlan.swift
   WindowLayout/RestoreScheduler.swift
   WindowLayout/RestoreLifecycle.swift
   WindowLayout/PreviewLayout.swift
   WindowLayout/LayoutManager.swift
   WindowLayout/HotKeyManager.swift
+  WindowLayout/AccessIllustration.swift
+  WindowLayout/AccessRecovery.swift
+  WindowLayout/AccessGuide.swift
   WindowLayout/OnboardingWindowController.swift
   WindowLayout/PreviewWindowController.swift
+  WindowLayout/SettingsWindowController.swift
   WindowLayout/StatusBarController.swift
   WindowLayout/AppDelegate.swift
   WindowLayout/UpdateFeed.swift
@@ -220,6 +230,8 @@ fi
 if [ -n "${WL_ERROR_REPORT_URL:-}" ]; then
     /usr/bin/plutil -replace WLErrorReportURL -string "$WL_ERROR_REPORT_URL" "$APP/Contents/Info.plist"
 fi
+# Check the actual staged metadata as well as the dry-run inputs.
+validate_release_metadata "$APP/Contents/Info.plist" "$previous_app"
 cp WindowLayout/AppIcon.icns "$APP/Contents/Resources/"
 
 echo "▶ Signing with Hardened Runtime…"
