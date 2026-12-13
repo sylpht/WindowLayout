@@ -64,11 +64,12 @@ tests or CI is not a substitute for confirming live restoration.
 
 ```bash
 plutil -replace CFBundleShortVersionString -string "1.1.3" WindowLayout/Info.plist
-plutil -replace CFBundleVersion -string "22" WindowLayout/Info.plist
+plutil -replace CFBundleVersion -string "23" WindowLayout/Info.plist
 ```
 
-RC5 uses tag `v1.1.3-rc.5` and build 22. Local build 21 predates the review
-fixes. Check the build number in the packaged app before testing an upgrade.
+RC5 uses tag `v1.1.3-rc.5` and build 23. Check the build number in the
+packaged app before testing an upgrade. In Settings, verify that only
+selecting the name in “Designed by sylpht” opens the GitHub profile.
 The numeric part of the tag must match `CFBundleShortVersionString`.
 Increment `CFBundleVersion` for every new distributed build.
 

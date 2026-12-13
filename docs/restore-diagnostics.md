@@ -1,7 +1,7 @@
 # Diagnose a restore failure
 
 Diagnostics were introduced in `v1.1.3-rc.1` for [issue #2](https://github.com/sylpht/WindowLayout/issues/2).
-Candidate `v1.1.3-rc.5` uses app version 1.1.3, build 22. The issue remains
+Candidate `v1.1.3-rc.5` uses app version 1.1.3, build 23. The issue remains
 open pending live results from a MacBook with two external displays.
 WindowLayout restores positions on physical displays. It does not save or
 change which Space a window belongs to.

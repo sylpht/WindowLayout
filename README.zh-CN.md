@@ -66,7 +66,7 @@ brew install --cask sylpht/tap/windowlayout
 | --- | --- |
 | [1.1.2 · 稳定版](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.2) | 日常使用推荐此版本。支持为布局命名、使用键盘快捷键以及重新连接显示器时自动还原。 |
 | [1.1.3 RC4 · 构建版本 14](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4) | 可测试按需还原所选窗口、查看诊断信息，以及在唤醒或重启后重试还原。请先备份布局。 |
-| [1.1.3 RC5 · 构建版本 22](https://github.com/sylpht/WindowLayout/releases) | RC5 在 Releases 页面发布后，请先备份布局，再下载该版本，测试窗口的位置和大小能否恢复。 |
+| [1.1.3 RC5 · 构建版本 23](https://github.com/sylpht/WindowLayout/releases) | RC5 在 Releases 页面发布后，请先备份布局，再下载该版本，测试窗口的位置和大小能否恢复。 |
 
 ### 让“邮件”窗口留在原位
 

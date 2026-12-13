@@ -4,7 +4,7 @@
 
 ## Which version do I have?
 
-**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 22)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
+**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 23)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
 
 ## Install a test release
 
