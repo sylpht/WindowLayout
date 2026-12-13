@@ -91,6 +91,7 @@ xcrun notarytool store-credentials WL-NOTARY
 # 2. For the first intentional Developer ID migration only, use a new tag
 # and a higher build number. Preserve the existing public update key.
 : "${WL_UPDATE_PUBLIC_KEY:?Set the existing public update key}"
+export WL_UPDATE_PUBLIC_KEY
 WL_DISTRIBUTION_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 WL_SIGN_IDENTITY="$WL_DISTRIBUTION_IDENTITY" ./make_release.sh \
   --tag "${WL_RELEASE_TAG:?Choose an unused tag matching the bundle version}" --identity-migration

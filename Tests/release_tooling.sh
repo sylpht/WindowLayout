@@ -348,6 +348,32 @@ reject_metadata() {
     assert_untouched
 }
 
+check_version_change() {
+    make_fixture || return 1
+    local previous="$FIXTURE/previous app"
+    make_previous_app "$previous" 5 || return 1
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$1" "$previous/Contents/Info.plist" || return 1
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$2" "$FIXTURE/WindowLayout/Info.plist" || return 1
+    execute_cli --tag "v$2-rc.5" --previous-app "$previous" --dry-run
+    if [ "$3" = allow ]; then
+        [ "$CLI_STATUS" -eq 0 ] || { cat "$CLI_OUTPUT" >&2; fail "Rejected $1 → $2"; return 1; }
+    else
+        [ "$CLI_STATUS" -ne 0 ] && grep -F CFBundleShortVersionString "$CLI_OUTPUT" >/dev/null \
+            || { cat "$CLI_OUTPUT" >&2; fail "Expected a version error for $1 → $2"; return 1; }
+    fi
+    assert_untouched
+}
+
+check_migration_example() {
+    # Check the documented command without executing any Markdown as a shell script.
+    awk '
+        /^: .*WL_UPDATE_PUBLIC_KEY/ { checked = 1 }
+        checked && /^export WL_UPDATE_PUBLIC_KEY$/ { exported = 1 }
+        checked && /\.\/make_release\.sh/ { found = exported; exit }
+        END { exit !found }
+    ' "$REPO_ROOT/CONTRIBUTING.md" || fail "Export the public key before invoking the Developer ID migration build"
+}
+
 manifest_key_binding() {
     make_fixture || return 1
     local app="$FIXTURE/Previous.app" key="$FIXTURE/test-key" tool="$FIXTURE/sign-update"
@@ -593,6 +619,17 @@ test_case "a normal update preserves its feed key" continuity_release '' "$TEST_
 test_case "reused build numbers are rejected" reject_metadata 6 '' '' CFBundleVersion
 test_case "lower build numbers are rejected" reject_metadata 7 '' '' CFBundleVersion
 test_case "malformed previous builds fail closed" reject_metadata 05 '' '' CFBundleVersion
+test_case "an RC may increase its build at the same version" check_version_change 1.1.3 1.1.3 allow
+test_case "a higher build cannot downgrade the patch version" check_version_change 1.1.4 1.1.3 reject
+test_case "a two-digit patch is newer than a single-digit patch" check_version_change 1.1.9 1.1.10 allow
+test_case "a patch increase cannot hide a minor downgrade" check_version_change 1.10.0 1.9.99 reject
+test_case "a major upgrade may reset both lower components" check_version_change 1.99.99 2.0.0 allow
+test_case "a major downgrade is never an update" check_version_change 2.0.0 1.99.99 reject
+test_case "legacy version 1.1.2 without a feed remains upgradable" check_version_change 1.1.2 1.1.3 allow
+test_case "two-component app versions are invalid even for a previous app" check_version_change 1.1 1.1.3 reject
+test_case "previous version components must be canonical" check_version_change 1.01.3 1.1.3 reject
+test_case "version components follow the updater's nine-digit limit" check_version_change 1.1.3 1.1.1000000000 reject
+test_case "the Developer ID example exports the key for the build process" check_migration_example
 test_case "a previous update key cannot be dropped" reject_metadata 5 "$TEST_KEY" '' WLUpdatePublicKey
 test_case "a previous update key cannot be replaced" reject_metadata 5 "$TEST_KEY" "$OTHER_KEY" WLUpdatePublicKey
 test_case "new update keys must be 32 bytes" reject_metadata 5 '' YWJj WLUpdatePublicKey

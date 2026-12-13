@@ -38,6 +38,18 @@ release_build_number() {
     printf '%s' "$build"
 }
 
+# UpdateFeed.versionParts accepts two components only for a minimum OS version.
+release_app_version() {
+    local version LC_ALL=C component='(0|[1-9][0-9]{0,8})'
+    local pattern="^$component[.]$component[.]$component$"
+    if ! version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -expect string "$1") \
+        || [[ ! "$version" =~ $pattern ]]; then
+        echo "Error: expected a numeric X.Y.Z CFBundleShortVersionString in $1." >&2
+        return 1
+    fi
+    printf '%s' "$version"
+}
+
 release_update_key() {
     local key="${2:-}"
     if [ -z "$key" ]; then
@@ -59,7 +71,10 @@ release_update_key() {
 
 validate_release_metadata() {
     local build key previous_build previous_key previous="$2/Contents/Info.plist"
+    local version previous_version i
+    local -a parts previous_parts
     build=$(release_build_number "$1") || return 1
+    version=$(release_app_version "$1") || return 1
     key=$(release_update_key "$1" "${3:-}") || return 1
     [ -n "$2" ] || return 0
     previous_build=$(release_build_number "$previous") || return 1
@@ -67,6 +82,17 @@ validate_release_metadata() {
         echo "Error: CFBundleVersion ($build) must exceed the previous build ($previous_build)." >&2
         return 1
     fi
+    previous_version=$(release_app_version "$previous") || return 1
+    IFS=. read -r -a parts <<< "$version"
+    IFS=. read -r -a previous_parts <<< "$previous_version"
+    # Compare numbers in order. RCs may share a version when the build increases.
+    for i in 0 1 2; do
+        if [ "${parts[i]}" -lt "${previous_parts[i]}" ]; then
+            echo "Error: CFBundleShortVersionString ($version) is older than the previous app ($previous_version)." >&2
+            return 1
+        fi
+        [ "${parts[i]}" -eq "${previous_parts[i]}" ] || break
+    done
     previous_key=$(release_update_key "$previous") || return 1
     if [ -n "$previous_key" ] && [ "$key" != "$previous_key" ]; then
         echo 'Error: WLUpdatePublicKey must match the previous app. Set WL_UPDATE_PUBLIC_KEY before building.' >&2
