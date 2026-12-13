@@ -40,9 +40,10 @@ release catches what CI cannot.
    noticeable amount. Keep a record of the saved positions and sizes.
 4. Menu bar → click `smoke` row to restore.
 5. **Verify all three windows returned to their saved positions and sizes**
-   after the animations finish. Repeat with only one window selected and
-   verify the others stay where you put them.
-   - If any window stayed put → restore is broken.
+   after the animations finish. Move and resize all three again. In the
+   preview, select just one window and restore it.
+   - The selected window must return to its saved position and size.
+   - Both unselected windows must keep their new positions and sizes.
    - If you see an alert about empty layouts → save is broken.
    - If the icon flashed but placement is wrong → inspect the AX/readback
      diagnostics and Accessibility permission; a resize or later rearrangement
@@ -63,11 +64,11 @@ tests or CI is not a substitute for confirming live restoration.
 
 ```bash
 plutil -replace CFBundleShortVersionString -string "1.1.3" WindowLayout/Info.plist
-plutil -replace CFBundleVersion -string "21" WindowLayout/Info.plist
+plutil -replace CFBundleVersion -string "22" WindowLayout/Info.plist
 ```
 
-RC5 uses tag `v1.1.3-rc.5` and build 21. Its optimized binary differs from
-local build 20, so the higher build number is needed for replacement.
+RC5 uses tag `v1.1.3-rc.5` and build 22. Local build 21 predates the review
+fixes. Check the build number in the packaged app before testing an upgrade.
 The numeric part of the tag must match `CFBundleShortVersionString`.
 Increment `CFBundleVersion` for every new distributed build.
 
@@ -110,8 +111,8 @@ without invoking the SDK/build tools or changing files. A prerelease never edits
 `homebrew-tap/Casks/windowlayout.rb`; requesting `--update-cask` for it is an error.
 
 Normal builds require `WL_SIGN_IDENTITY`. A dry run can plan without a certificate.
-With `--previous-app`, both the plan and build require a higher bundle build
-number and preservation of any existing public update key. Use
+With `--previous-app`, both the plan and build require the same or a newer
+app version, a higher build number and the same public update key if present. Use
 `--identity-migration` only for a deliberate signing identity transition.
 It skips continuity checks, so verify the update key and build number separately.
 Exactly one of these options is required for a signed distribution build.

@@ -41,7 +41,7 @@ To update later, run `brew upgrade --cask windowlayout`. macOS may ask you to gr
 <details>
 <summary>Why is macOS asking again after an update?</summary>
 
-Check that you launched the installed copy. After a change in signing identity, the switch can appear enabled while the running app still lacks access. In RC4 and later, check **Help → Diagnostics…**. In RC5, **Not listed?** helps you locate the running copy. Confirm access in macOS yourself.
+Check that you launched the installed copy. After a change in signing identity, the switch can appear enabled while the running app still lacks access. In RC4 and later, check **Help → Diagnostics…**. In RC5, choose **Not listed? → Request Access** if the app is missing. Confirm access in macOS.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/access-en-dark.png">
@@ -66,7 +66,7 @@ Save **Work** and **Calls** for the same displays. Switch between them by name. 
 | --- | --- |
 | [1.1.2 · Stable](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.2) | Named layouts, keyboard shortcuts and automatic restore on reconnect. Start here for everyday use. |
 | [1.1.3 RC4 · Build 14](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4) | Test selective restore, diagnostics and retries after wake or restart. Back up your layouts first. |
-| [1.1.3 RC5 · Build 21](https://github.com/sylpht/WindowLayout/releases) | Once RC5 appears in Releases, back up your layouts and download it to test window positions and sizes after a restore. |
+| [1.1.3 RC5 · Build 22](https://github.com/sylpht/WindowLayout/releases) | Once RC5 appears in Releases, back up your layouts and download it to test window positions and sizes after a restore. |
 
 ### Keep Mail where it is
 

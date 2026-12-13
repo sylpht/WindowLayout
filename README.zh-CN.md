@@ -41,7 +41,7 @@ brew install --cask sylpht/tap/windowlayout
 <details>
 <summary>为什么更新后 macOS 再次要求授权？</summary>
 
-请确认你打开的是“应用程序”中的副本。签名发生变化后，即使开关已开启，当前运行的副本也可能没有权限。从 RC4 开始，可在“帮助”→“诊断…”中查看权限状态。RC5 的“列表中没有？”指引可帮你找到正在运行的副本。你仍需在 macOS 中确认授权。
+请确认你打开的是“应用程序”中的副本。签名发生变化后，即使开关已开启，当前运行的副本也可能没有权限。从 RC4 开始，可在“帮助”→“诊断…”中查看权限状态。如果列表中没有该应用，请在 RC5 中选择“列表中没有？”→“请求权限”，然后在 macOS 中确认授权。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/access-zh-dark.png">
@@ -66,7 +66,7 @@ brew install --cask sylpht/tap/windowlayout
 | --- | --- |
 | [1.1.2 · 稳定版](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.2) | 日常使用推荐此版本。支持为布局命名、使用键盘快捷键以及重新连接显示器时自动还原。 |
 | [1.1.3 RC4 · 构建版本 14](https://github.com/sylpht/WindowLayout/releases/tag/v1.1.3-rc.4) | 可测试按需还原所选窗口、查看诊断信息，以及在唤醒或重启后重试还原。请先备份布局。 |
-| [1.1.3 RC5 · 构建版本 21](https://github.com/sylpht/WindowLayout/releases) | RC5 在 Releases 页面发布后，请先备份布局，再下载该版本，测试窗口的位置和大小能否恢复。 |
+| [1.1.3 RC5 · 构建版本 22](https://github.com/sylpht/WindowLayout/releases) | RC5 在 Releases 页面发布后，请先备份布局，再下载该版本，测试窗口的位置和大小能否恢复。 |
 
 ### 让“邮件”窗口留在原位
 

@@ -4,7 +4,7 @@
 
 ## Which version do I have?
 
-**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 21)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
+**1.1.2** is the stable download. **1.1.3 RC4 (build 14)** is a public test release. The following test instructions target **1.1.3 RC5 (build 22)**. The screenshots show build 18. In RC4 and later, check **Help → Diagnostics…** for the build number.
 
 ## Install a test release
 
@@ -58,9 +58,11 @@ Settings to help locate that copy. If it is running from a
 disk image, copy it to Applications, quit the temporary copy and open the
 installed one before continuing.
 
-1. Choose **Open Settings** and enable WindowLayout. If your installed copy
-   is missing, choose **Not listed?** in the guide and go straight to step 5.
-   You can add the running app without resetting access.
+1. Choose **Open Settings** and enable WindowLayout. If the installed copy
+   is missing, return to the guide and choose **Not listed?**. Choose
+   **Request Access** to ask macOS for permission without resetting its
+   existing decision. Approve the request if macOS shows it. You can also
+   add the running app manually using step 5.
 2. If the switch is already on and access is still missing, choose
    **Already enabled?**, then **Restore Access…** to review the
    confirmation or **Manual Steps** to follow the illustrated guide.
@@ -69,6 +71,8 @@ installed one before continuing.
    Only confirm if you are ready to grant access again. Other permissions and
    saved layouts are unchanged. The automatic option requires a single running
    copy named `WindowLayout.app` directly in `/Applications` or `$HOME/Applications`.
+   If another copy is running, quit it and click **Check Again**. This only
+   checks eligibility. A reset still requires a new confirmation.
 4. Approve the new request in macOS. If no prompt appears, choose **Open
    Settings**. If WindowLayout is missing after the reset, choose **Not listed?**
    in the guide. Opening Settings from the waiting screen also reveals this help.
@@ -76,7 +80,9 @@ installed one before continuing.
    This replaces the clipboard with the full path to the running copy. Click **+**,
    press **⇧⌘G**, paste with **⌘V**, press **Return**, then choose **Open**
    and allow access. You can also locate the app in **Finder** without copying.
-   If there is no **+**, approve the WindowLayout request in macOS.
+   If there is no **+**, use **Request Access** during initial setup.
+   After a reset, WindowLayout has already requested access. Check for a
+   macOS prompt before trying anything else.
 
 The guide checks the running app’s actual access when you return. If needed,
 quit and reopen the installed app, then check **Help → Diagnostics…**.
