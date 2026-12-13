@@ -40,6 +40,7 @@ final class AccessGuide {
     private let path: NSTextField
     private let location = NSStackView()
     let missingButton = NSButton()
+    let promptButton = NSButton()
     private let stack = NSStackView()
     private var steps: [NSButton] = []
     private(set) var trusted: Bool?
@@ -144,15 +145,18 @@ final class AccessGuide {
         path.lineBreakMode = .byTruncatingMiddle
         path.toolTip = bundleURL.path
         path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        missingButton.isBordered = false
-        missingButton.font = disclosure.font
-        missingButton.contentTintColor = .controlAccentColor
-        missingButton.target = self
         missingButton.action = #selector(addFromSetup)
-        missingButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        promptButton.action = #selector(promptFromSetup)
         location.alignment = .centerY
         location.addArrangedSubview(path)
-        location.addArrangedSubview(missingButton)
+        for button in [missingButton, promptButton] {
+            button.isBordered = false
+            button.font = disclosure.font
+            button.contentTintColor = .controlAccentColor
+            button.target = self
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            location.addArrangedSubview(button)
+        }
         row(location)
 
         settingsButton.action = #selector(requestAccess)
@@ -196,12 +200,12 @@ final class AccessGuide {
             : L.s("Включи WindowLayout в настройках macOS, чтобы возвращать окна на свои места.",
                   "Enable WindowLayout in System Settings so it can move your windows back into place.",
                   "请在系统设置中开启 WindowLayout，以便将窗口恢复到原来的位置。")
-        recoverButton.title = L.s("Восстановить доступ…", "Restore Access…", "恢复权限…")
         settingsButton.title = L.s("Открыть настройки", "Open Settings", "打开设置")
         copyAndOpenButton.title = L.s("Скопировать путь и открыть настройки", "Copy Path and Open Settings", "拷贝路径并打开设置")
         cancelButton.title = L.s("Отмена", "Cancel", "取消")
         confirmButton.title = L.s("Сбросить и запросить заново", "Reset and Request Again", "重置并重新请求")
         missingButton.title = L.s("Нет в списке?", "Not listed?", "列表中没有？")
+        promptButton.title = L.s("Запросить доступ", "Request Access", "请求权限")
         for (index, text) in instructions.enumerated() {
             let button = steps[index]
             button.title = text
@@ -253,7 +257,7 @@ final class AccessGuide {
 
     @objc private func offerRecovery() {
         refreshAccess()
-        guard (phase == .ready || phase == .busy), !busy, trusted == false,
+        guard (phase == .ready || phase == .busy || phase == .unavailable), !busy, trusted == false,
               !recoverButton.isHidden, recoverButton.isEnabled else { return }
         phase = recovery.canReset() ? .confirming : .unavailable
         updateDetails()
@@ -304,6 +308,19 @@ final class AccessGuide {
         updateDetails()
     }
 
+    /// macOS may omit the + button. Request a decision without forgetting an existing one.
+    @objc private func promptFromSetup() {
+        refreshAccess()
+        guard phase == .addingFromSetup, trusted == false, !needsInstall,
+              !promptButton.isHidden, promptButton.isEnabled else { return }
+        // Leave the request step first so a queued second click cannot ask again.
+        phase = .ready
+        copiedPath = nil
+        recovery.prompt()
+        trusted = nil
+        refreshAccess()
+    }
+
     @objc private func toggleManual() {
         refreshAccess()
         guard !manualButton.isHidden, manualButton.isEnabled else { return }
@@ -335,6 +352,7 @@ final class AccessGuide {
 
     @objc private func toggleDetails() {
         guard !disclosure.isHidden, disclosure.isEnabled else { return }
+        if phase == .unavailable { phase = .ready }
         showManual = false
         isExpanded.toggle()
         updateDetails()
@@ -375,7 +393,11 @@ final class AccessGuide {
                 "В настройках нажми «+», затем ⇧⌘G. Вставь путь (⌘V) и нажми Return. Выбери «Открыть» и разреши доступ.",
                 "In Settings, click + and press ⇧⌘G. Paste the path (⌘V) and press Return. Choose Open and allow access.",
                 "在系统设置中点按“+”，然后按 ⇧⌘G。粘贴路径（⌘V）并按回车键。选择“打开”并允许访问。")
-            guard phase == .adding else { return instructions }
+            if phase == .addingFromSetup {
+                return L.s("Нет кнопки «+»? Нажми «Запросить доступ».",
+                           "No + button? Choose Request Access.",
+                           "没有“+”按钮？请点按“请求权限”。") + "\n\n" + instructions
+            }
             return instructions + "\n\n" + L.s(
                 "Если «+» нет, подтверди запрос WindowLayout в macOS.",
                 "If there’s no + button, approve the WindowLayout request in macOS.",
@@ -403,7 +425,7 @@ final class AccessGuide {
         let adding = isAdding
         let fallback = phase == .failed || phase == .unavailable
         let basic = !granted && normal && !isExpanded && !needsInstall
-        let choosing = !granted && normal && isExpanded && canOffer && !showManual
+        let choosing = !granted && (normal || phase == .unavailable) && isExpanded && canOffer && !showManual
         let manual = !granted && !needsInstall && ((isExpanded && normal && !canOffer)
             || (showManual && (normal || fallback)))
         icon.image = NSImage(systemSymbolName: granted ? "checkmark.shield.fill" : "lock.shield.fill",
@@ -437,6 +459,7 @@ final class AccessGuide {
         explanation.stringValue = explanationText
         explanation.isHidden = granted || showIntro || (manual && phase != .failed)
         missingButton.isHidden = !canAddFromSetup
+        promptButton.isHidden = granted || phase != .addingFromSetup
         location.isHidden = granted || !(needsInstall || manual || adding || confirming || (basic && (openedSettings || !canOffer)))
         illustration.isHidden = granted ? !standalone : !manual
         details.isHidden = !manual
@@ -445,6 +468,9 @@ final class AccessGuide {
         disclosure.title = basic ? L.s("Уже включено?", "Already enabled?", "已开启？") : back
         disclosure.image = basic ? nil : NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
         disclosure.setAccessibilityExpanded(isExpanded)
+        recoverButton.title = phase == .unavailable
+            ? L.s("Проверить снова", "Check Again", "重新检查")
+            : L.s("Восстановить доступ…", "Restore Access…", "恢复权限…")
         recoverButton.isHidden = !choosing
         manualButton.isHidden = !choosing && !fallback && !adding && phase != .waiting && !(manual && canOffer)
         if phase == .waiting {
@@ -453,7 +479,7 @@ final class AccessGuide {
             manualButton.title = (manual || adding) ? back : L.s("Вручную", "Manual Steps", "手动操作")
         }
         manualButton.setAccessibilityExpanded(showManual || adding)
-        for button in [disclosure, doneButton, missingButton, settingsButton, copyAndOpenButton, finderButton, recoverButton, manualButton] + steps {
+        for button in [disclosure, doneButton, missingButton, promptButton, settingsButton, copyAndOpenButton, finderButton, recoverButton, manualButton] + steps {
             button.isEnabled = !busy && !resetting && !confirming
         }
         recoverButton.isEnabled = !busy && !resetting && !confirming && !checkingUpdates

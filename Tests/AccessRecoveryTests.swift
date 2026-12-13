@@ -126,6 +126,50 @@ func runAccessRecoveryChecks(_ check: (Bool, String) -> Void) {
     }
 
     do {
+        var requests = 0, settings = 0, copies = 0, setupResets = 0
+        var granted = false
+        let originalLanguage = L.userPreference
+        defer { L.userPreference = originalLanguage }
+        let initial = AccessGuideWindowController(
+            isAccessibilityTrusted: { granted }, bundleURL: appURL,
+            openSettings: { settings += 1 }, reveal: { revealed.append($0) },
+            recovery: AccessRecovery(canReset: { false }, reset: { setupResets += 1; return false },
+                                     prompt: { requests += 1 }),
+            copyPath: { _ in copies += 1; return true }
+        )
+        let access = initial.guide
+        send(access.promptButton)
+        send(access.settingsButton)
+        send(access.promptButton)
+        check(settings == 1 && requests == 0 && !available(access.promptButton),
+              "opening Settings never prompts or enables a hidden request")
+        send(access.missingButton)
+        for (language, title) in [(L.Lang.en, "Request Access"), (.ru, "Запросить доступ"), (.zh, "请求权限")] {
+            L.userPreference = language
+            initial.refreshAccess()
+            let text = initial.window?.contentView.map { visibleText($0) } ?? []
+            check(available(access.promptButton) && access.promptButton.title == title
+                  && access.promptButton.keyEquivalent.isEmpty && available(access.copyAndOpenButton)
+                  && text.contains { $0.contains("+") && $0.contains(title) } && requests == 0,
+                  "missing-entry instructions offer a localized request alongside manual setup")
+        }
+        access.setBusy(true)
+        send(access.promptButton)
+        access.setBusy(false)
+        check(requests == 0, "a busy update blocks the first-time system request")
+        send(access.promptButton)
+        send(access.promptButton)
+        check(requests == 1 && setupResets == 0 && settings == 1 && copies == 0
+              && access.trusted == false && available(access.settingsButton) && available(access.missingButton),
+              "an explicit request prompts once without resetting, copying or assuming access")
+        send(access.missingButton)
+        granted = true
+        send(access.promptButton)
+        check(requests == 1 && setupResets == 0 && access.trusted == true && !available(access.promptButton)
+              && initial.window?.isVisible == false, "a grant before a stale request suppresses another prompt")
+    }
+
+    do {
         let originalLanguage = L.userPreference
         defer { L.userPreference = originalLanguage }
         L.userPreference = .ru
@@ -197,7 +241,27 @@ func runAccessRecoveryChecks(_ check: (Bool, String) -> Void) {
           "a copy that becomes ineligible during confirmation is not reset")
     check(available(guide.manualButton) && !available(guide.confirmButton),
           "a failed identity check still leaves the manual guide available")
+    send(guide.recoverButton)
+    send(guide.confirmButton)
+    check(guide.phase == .unavailable && available(guide.recoverButton) && resets == 0 && prompts == 0,
+          "retrying while another copy is running keeps the original confirmation invalid")
+    send(guide.manualButton)
     eligible = true
+    window.refreshAccess()
+    send(guide.manualButton)
+    check(available(guide.recoverButton) && guide.phase == .unavailable && !available(guide.confirmButton),
+          "after closing another copy the same guide offers a retry even after manual steps")
+    guide.setCheckingUpdates(true)
+    send(guide.recoverButton)
+    guide.setCheckingUpdates(false)
+    check(guide.phase == .unavailable, "the retry respects the update check")
+    send(guide.recoverButton)
+    send(guide.recoverButton)
+    check(guide.phase == .confirming && available(guide.confirmButton) && resets == 0 && prompts == 0,
+          "a successful recheck requires a fresh confirmation without resetting automatically")
+    send(guide.cancelButton)
+    check(guide.phase == .ready && available(guide.recoverButton) && resets == 0,
+          "cancelling a retry returns to the original recovery choice")
 
     let temporary = makeWindow(URL(fileURLWithPath: "/tmp/WindowLayout.app", isDirectory: true))
     if available(temporary.guide.recoverButton) { send(temporary.guide.recoverButton) }
@@ -225,6 +289,8 @@ func runAccessRecoveryChecks(_ check: (Bool, String) -> Void) {
           "the initial wait offers a missing-entry action without copying anything")
     send(access.manualButton)
     let instructions = success.window?.contentView.map { visibleText($0) } ?? []
+    send(access.promptButton)
+    check(!available(access.promptButton) && prompts == 1, "post-reset setup does not repeat the native request")
     check(access.phase == .adding && available(access.finderButton) && available(access.copyAndOpenButton)
           && instructions.contains(appURL.path) && instructions.contains { $0.contains("⇧⌘G") }
           && !instructions.contains { $0.contains("−") } && access.copyAndOpenButton.keyEquivalent.isEmpty,
