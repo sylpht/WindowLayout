@@ -1,14 +1,29 @@
 import Foundation
 import CoreGraphics
 
-/// AX setters may succeed before an app updates its frame. These observations are
-/// immediate readbacks, not a guarantee that the requested frame will persist.
+/// AX can accept a write and then revert it. Keep the first observation for
+/// diagnostics even when a later read returns a different frame (or fails).
 struct RestoreFrameResult {
     let before: CGRect?
     let target: CGRect
-    let after: CGRect?
+    let immediateAfter: CGRect?
+    var after: CGRect?
     let sizeError: Int32?
     let positionError: Int32?
+    let sizeAttempted: Bool
+    let positionAttempted: Bool
+
+    init(before: CGRect?, target: CGRect, after: CGRect?, sizeError: Int32?, positionError: Int32?,
+         sizeAttempted: Bool = true, positionAttempted: Bool = true) {
+        self.before = before
+        self.target = target
+        self.immediateAfter = after
+        self.after = after
+        self.sizeError = sizeError
+        self.positionError = positionError
+        self.sizeAttempted = sizeAttempted
+        self.positionAttempted = positionAttempted
+    }
 
     static func framesMatch(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.origin.x - b.origin.x) <= 1 && abs(a.origin.y - b.origin.y) <= 1
@@ -16,23 +31,31 @@ struct RestoreFrameResult {
     }
 
     var immediateChanged: Bool? {
-        guard let before, let after else { return nil }
-        return !Self.framesMatch(before, after)
+        guard let before, let immediateAfter else { return nil }
+        return !Self.framesMatch(before, immediateAfter)
     }
 
     var immediateTargetMatch: Bool? {
+        immediateAfter.map { Self.framesMatch($0, target) }
+    }
+
+    var verifiedTargetMatch: Bool? {
         after.map { Self.framesMatch($0, target) }
     }
 
-    var setterFailed: Bool { sizeError != 0 || positionError != 0 }
+    var setterFailed: Bool {
+        (sizeAttempted && sizeError != 0) || (positionAttempted && positionError != 0)
+    }
 
     var logDescription: String {
-        "sizeAX=\(sizeError.map(String.init) ?? "value-unavailable") "
-            + "positionAX=\(positionError.map(String.init) ?? "value-unavailable") "
+        let size = sizeAttempted ? (sizeError.map(String.init) ?? "value-unavailable") : "skipped"
+        let position = positionAttempted ? (positionError.map(String.init) ?? "value-unavailable") : "skipped"
+        return "sizeAX=\(size) positionAX=\(position) "
             + "before=\(Self.describe(before)) target=\(Self.describe(target)) "
-            + "immediateAfter=\(Self.describe(after)) "
+            + "immediateAfter=\(Self.describe(immediateAfter)) "
             + "immediateChanged=\(immediateChanged.map(String.init) ?? "unknown") "
-            + "immediateTargetMatch=\(immediateTargetMatch.map(String.init) ?? "unknown")"
+            + "immediateTargetMatch=\(immediateTargetMatch.map(String.init) ?? "unknown") "
+            + "verifiedAfter=\(Self.describe(after)) verifiedTargetMatch=\(verifiedTargetMatch.map(String.init) ?? "unknown")"
     }
 
     private static func describe(_ frame: CGRect?) -> String {
@@ -44,7 +67,7 @@ struct RestoreFrameResult {
 }
 
 /// A privacy-safe summary of one save or restore operation.
-/// Restore confirmation describes the existing immediate AX readback, not a later guarantee.
+/// The restore summary uses the final read, even if an earlier read succeeded.
 struct LayoutOperationReport: Equatable {
     enum Action: Equatable {
         case save, restore, autoRestore
@@ -73,22 +96,23 @@ struct RestoreOperationCounts: Equatable {
     private(set) var offTarget = 0
     private(set) var unverified = 0
     var placementUnresolved = 0
+    var ambiguous = 0
 
     init(saved: Int) {
         self.saved = saved
     }
 
     var unmatched: Int {
-        max(0, saved - confirmedAtTarget - offTarget - unverified - placementUnresolved)
+        max(0, saved - confirmedAtTarget - offTarget - unverified - placementUnresolved - ambiguous)
     }
 
     var allAtTarget: Bool {
         saved > 0 && confirmedAtTarget == saved
-            && offTarget == 0 && unverified == 0 && placementUnresolved == 0
+            && offTarget == 0 && unverified == 0 && placementUnresolved == 0 && ambiguous == 0
     }
 
     mutating func record(_ result: RestoreFrameResult) {
-        guard let atTarget = result.immediateTargetMatch else {
+        guard let atTarget = result.verifiedTargetMatch else {
             unverified += 1
             return
         }
@@ -107,9 +131,11 @@ struct RestoreAppCounts {
     let saved: Int
     var processes = 0
     var axWindowFailures = 0
+    var ambiguous = 0
     var available = 0
     var minimized = 0
     var fullscreen = 0
+    var tooSmall = 0
     var placementUnresolved = 0
     var titleMismatch = 0
     var noRemainingSaved = 0
@@ -123,13 +149,18 @@ struct RestoreAppCounts {
         attempted += 1
         if result.immediateChanged == true { immediateChanged += 1 }
         if result.immediateTargetMatch == false { immediateTargetMismatch += 1 }
-        if result.before == nil || result.after == nil { immediateReadbackMissing += 1 }
+        if result.before == nil || result.immediateAfter == nil { immediateReadbackMissing += 1 }
         if result.setterFailed { setterFailures += 1 }
+    }
+
+    /// Evaluate after all processes, independent of the order AX enumerated them in.
+    func hasUnresolvedAXFailure(unconsumedSaved: Int) -> Bool {
+        axWindowFailures > 0 && (ambiguous > 0 || unconsumedSaved > 0)
     }
 
     func logDescription(unconsumedSaved: Int) -> String {
         "saved=\(saved) processes=\(processes) axWindowFailures=\(axWindowFailures) available=\(available) minimized=\(minimized) fullscreen=\(fullscreen) "
-            + "placementUnresolved=\(placementUnresolved) "
+            + "tooSmall=\(tooSmall) ambiguous=\(ambiguous) placementUnresolved=\(placementUnresolved) "
             + "titleMismatch=\(titleMismatch) noRemainingSaved=\(noRemainingSaved) attempted=\(attempted) unconsumedSaved=\(unconsumedSaved) "
             + "setterFailures=\(setterFailures) immediateChanged=\(immediateChanged) "
             + "immediateTargetMismatch=\(immediateTargetMismatch) immediateReadbackMissing=\(immediateReadbackMissing)"

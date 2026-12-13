@@ -111,6 +111,9 @@ extension LayoutOperationReport {
         case .saved(let windows, _, _):
             result = L.s("Сохранено окон: \(windows)", "Windows saved: \(windows)", "已保存 \(windows) 个窗口")
         case .restored(let counts):
+            if counts.ambiguous > 0 && counts.ambiguous == counts.saved {
+                return L.s("Не удалось различить окна", "Couldn’t tell the windows apart", "无法区分所选窗口")
+            }
             result = L.s("При проверке на месте: \(counts.confirmedAtTarget) из \(counts.saved)",
                          "Last check: \(counts.confirmedAtTarget) of \(counts.saved) in place",
                          "上次检查：\(counts.confirmedAtTarget) / \(counts.saved) 已就位")
@@ -167,12 +170,19 @@ extension LayoutOperationReport {
                                  "Check the connected displays. If the layout is old, save it again.",
                                  "请检查已连接的显示器。如果布局较旧，请重新保存。"))
             }
+            if counts.ambiguous > 0 {
+                lines.append(L.s("Пропущено окон: \(counts.ambiguous). Проверь, открыты ли те же окна, что и при сохранении.",
+                                 "Couldn’t distinguish the selected windows. Skipped \(counts.ambiguous). Check which windows are open.",
+                                 "无法区分所选窗口，已跳过 \(counts.ambiguous) 个。请检查打开的窗口。"))
+            }
             if counts.unmatched > 0 {
                 lines.append(L.s("Не найдено подходящих открытых окон: \(counts.unmatched)",
                                  "No matching open window: \(counts.unmatched)", "未找到匹配的打开窗口：\(counts.unmatched)"))
             }
-            lines.append(L.s("Позиции проверены сразу после восстановления.",
-                             "Positions are checked immediately after restoring.", "位置在还原后立即检查。"))
+            if counts.confirmedAtTarget + counts.offTarget + counts.unverified > 0 {
+                lines.append(L.s("Результат учитывает положение и размер окон после повторной проверки.",
+                                 "The result uses a follow-up check of window positions and sizes.", "结果依据对窗口位置和大小的再次检查。"))
+            }
             return lines
         case .blocked(let reason):
             switch reason {
@@ -300,7 +310,7 @@ private extension LayoutOperationReport {
         case .saved(let windows, let applications, let skipped):
             return "\(operation); saved_windows=\(windows); applications=\(applications); skipped=\(skipped)"
         case .restored(let counts):
-            return "\(operation); saved=\(counts.saved); confirmed=\(counts.confirmedAtTarget); already=\(counts.alreadyAtTarget); off_target=\(counts.offTarget); unverified=\(counts.unverified); placement_unresolved=\(counts.placementUnresolved); unmatched=\(counts.unmatched)"
+            return "\(operation); saved=\(counts.saved); confirmed=\(counts.confirmedAtTarget); already=\(counts.alreadyAtTarget); off_target=\(counts.offTarget); unverified=\(counts.unverified); placement_unresolved=\(counts.placementUnresolved); unmatched=\(counts.unmatched); ambiguous=\(counts.ambiguous)"
         case .blocked(let blocker):
             let category: String
             switch blocker {

@@ -17,7 +17,7 @@ enum UpdateInstaller {
         standardInstallation.deletingLastPathComponent(),
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
     ]
-    private static let windowLayoutID = "com.windowlayout.app"
+    static let windowLayoutID = "com.windowlayout.app"
 
     private struct Request: Codable {
         let envelope: Data
@@ -93,6 +93,14 @@ enum UpdateInstaller {
         fileprivate var backup: URL {
             directory.appendingPathComponent(URL(fileURLWithPath: record.target).lastPathComponent, isDirectory: true)
         }
+    }
+
+    /// Historical copies are for Finder selection only. Keep the underlying
+    /// journal private so the UI cannot submit it for rollback or removal.
+    struct ArchivedBackup: Sendable {
+        var version: String { journal.previousVersion }
+        fileprivate let journal: Recovery
+        fileprivate let current: RecoveryVersion
     }
 
     struct LocalReplacement {
@@ -188,6 +196,35 @@ enum UpdateInstaller {
               executable.resolvingSymlinksInPath().path == executable.path,
               FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
         return (bundle, executable, version, parts, build)
+    }
+
+    // Authorization is keyed by bundle ID, not path. Do not start a repair
+    // from a download, a test build or a second instance with the same ID.
+    static func isStandardWindowLayoutLocation(_ url: URL) -> Bool {
+        url.isFileURL && url.lastPathComponent == standardInstallation.lastPathComponent &&
+            applicationFolders.contains { $0.path == url.deletingLastPathComponent().standardizedFileURL.path }
+    }
+
+    static func canRecoverAccessibility(at url: URL) -> Bool {
+        let app = Bundle.main
+        guard getuid() != 0, getuid() == geteuid(),
+              app.bundleIdentifier == windowLayoutID, isStandardWindowLayoutLocation(url),
+              let target = try? destination(for: app), target.path == url.path,
+              let build = localBuild(at: target),
+              build.executable.path == app.executableURL?.path,
+              build.version == app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              String(build.build) == app.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              !hasRunningInstance(at: target, bundleID: windowLayoutID) else { return false }
+        return true
+    }
+
+    static func runningCopyMatchesDisk() -> Bool {
+        do {
+            try validateRunningIdentity(bundle: .main)
+            return true
+        } catch {
+            return false
+        }
     }
 
     static func openInstalledCopy(_ choice: LocalReplacement) throws {
@@ -498,8 +535,46 @@ enum UpdateInstaller {
 
     static func availableRecovery() -> Recovery? {
         guard let target = try? destination(for: .main), let identifier = Bundle.main.bundleIdentifier,
-              let current = recovery(at: target, identifier: identifier), matchesRunningVersion(current) else { return nil }
+              let current = recovery(at: target, identifier: identifier),
+              matchesRunningVersion(current.record.installed) else { return nil }
         return current
+    }
+
+    /// Both discovery and reveal hash the bundles. Run off the main thread.
+    static func archivedBackups() -> [ArchivedBackup] {
+        guard Bundle.main.bundleIdentifier == windowLayoutID, let target = try? destination(for: .main),
+              runningCopyMatchesDisk() else { return [] }
+        return archivedBackups(at: target).filter { matchesRunningVersion($0.current) }
+    }
+
+    static func verifiedArchiveURL(_ backup: ArchivedBackup) -> URL? {
+        guard Bundle.main.bundleIdentifier == windowLayoutID, let target = try? destination(for: .main),
+              matchesRunningVersion(backup.current), runningCopyMatchesDisk() else { return nil }
+        return verifiedArchiveURL(backup, at: target)
+    }
+
+    static func archivedBackups(at target: URL) -> [ArchivedBackup] {
+        let parent = target.deletingLastPathComponent()
+        guard let current = try? verifiedVersion(at: target, identifier: windowLayoutID),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path) else { return [] }
+        return names.compactMap { name -> ArchivedBackup? in
+            guard name.hasPrefix(workPrefix) else { return nil }
+            let directory = parent.appendingPathComponent(name, isDirectory: true)
+            guard let journal = verifiedBackup(in: directory, at: target, identifier: windowLayoutID,
+                                               matching: { $0.installed.build < current.build }) else { return nil }
+            return ArchivedBackup(journal: journal, current: current)
+        }.sorted {
+            let left = $0.journal.record.previous.build, right = $1.journal.record.previous.build
+            return left == right ? $0.journal.directory.path < $1.journal.directory.path : left > right
+        }
+    }
+
+    static func verifiedArchiveURL(_ backup: ArchivedBackup, at target: URL) -> URL? {
+        guard let current = try? verifiedVersion(at: target, identifier: windowLayoutID),
+              current == backup.current, backup.journal.record.installed.build < current.build,
+              let exact = verifiedBackup(in: backup.journal.directory, at: target, identifier: windowLayoutID,
+                                         matching: { $0 == backup.journal.record }) else { return nil }
+        return exact.backup
     }
 
     static func completionNoticePending() -> Bool {
@@ -601,7 +676,7 @@ enum UpdateInstaller {
 
     private static func currentRecovery(_ expected: Recovery, at target: URL) throws -> Recovery {
         guard let identifier = Bundle.main.bundleIdentifier, expected.record.target == target.path,
-              matchesRunningVersion(expected),
+              matchesRunningVersion(expected.record.installed),
               let installed = try verifiedVersion(at: target, identifier: identifier),
               let current = recovery(in: expected.directory, at: target, installed: installed, identifier: identifier),
               current.record == expected.record else {
@@ -610,9 +685,9 @@ enum UpdateInstaller {
         return current
     }
 
-    private static func matchesRunningVersion(_ recovery: Recovery) -> Bool {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == recovery.record.installed.version
-            && Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == String(recovery.record.installed.build)
+    private static func matchesRunningVersion(_ installed: RecoveryVersion) -> Bool {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == installed.version
+            && Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == String(installed.build)
     }
 
     private static func verifiedVersion(at url: URL, identifier: String) throws -> RecoveryVersion? {
@@ -658,6 +733,11 @@ enum UpdateInstaller {
 
     private static func recovery(in directory: URL, at target: URL, installed: RecoveryVersion,
                                  identifier: String) -> Recovery? {
+        verifiedBackup(in: directory, at: target, identifier: identifier, matching: { $0.installed == installed })
+    }
+
+    private static func verifiedBackup(in directory: URL, at target: URL, identifier: String,
+                                       matching: (RecoveryRecord) -> Bool) -> Recovery? {
         guard let fd = openRecoveryDirectory(directory, for: target) else { return nil }
         defer { close(fd) }
         let file = openat(fd, recoveryName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -668,10 +748,12 @@ enum UpdateInstaller {
               (1...16_384).contains(fileInfo.st_size),
               let data = try? handle.read(upToCount: 16_385), data.count <= 16_384,
               let record = try? JSONDecoder().decode(RecoveryRecord.self, from: data),
-              record.schema == 1, record.target == target.path, record.installed == installed,
-              record.previous.build < installed.build,
+              record.schema == 1, record.target == target.path, matching(record),
+              record.previous.build < record.installed.build,
               let announced = readAnnouncement(at: fd) else { return nil }
         let recovery = Recovery(needsCompletionNotice: !announced, directory: directory, record: record)
+        // Before a swap and after a rollback this location contains the newer
+        // candidate instead of the original. Neither belongs in the archive list.
         guard let previous = try? verifiedVersion(at: recovery.backup, identifier: identifier),
               previous == record.previous else { return nil }
         return recovery

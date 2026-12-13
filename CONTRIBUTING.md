@@ -88,10 +88,13 @@ and [custom workflow](https://developer.apple.com/documentation/security/customi
 # 1. Store notarization credentials interactively in Keychain; do not commit secrets.
 xcrun notarytool store-credentials WL-NOTARY
 
-# 2. Build the candidate using a new, unpublished tag and incremented bundle build.
+# 2. For the first intentional Developer ID migration only, use a new tag
+# and a higher build number. Preserve the existing public update key.
+: "${WL_UPDATE_PUBLIC_KEY:?Set the existing public update key}"
+export WL_UPDATE_PUBLIC_KEY
 WL_DISTRIBUTION_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 WL_SIGN_IDENTITY="$WL_DISTRIBUTION_IDENTITY" ./make_release.sh \
-  --tag v1.1.3-rc.4 --identity-migration
+  --tag "${WL_RELEASE_TAG:?Choose an unused tag matching the bundle version}" --identity-migration
 
 # 3. Sign the container and submit the exact DMG.
 codesign --force --sign "$WL_DISTRIBUTION_IDENTITY" --timestamp \

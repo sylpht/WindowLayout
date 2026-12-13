@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3-rc.5] — prepared 2026-12-13
+
+Diagnostic candidate for [issue #2](https://github.com/sylpht/WindowLayout/issues/2),
+app 1.1.3, build 23. The local signature matches RC4. Apple notarization is
+unavailable. Live testing on two external displays is still needed.
+
+### Added
+- Add a “Designed by sylpht” credit in Settings. Select the name to open the GitHub profile.
+- Show an illustrated Accessibility guide when the running copy needs access.
+  Find the active app in Finder, open System Settings and see when macOS grants
+  access. The guide includes steps for an already enabled switch after an update.
+- Offer **Restore Access…** from the guide. After a separate confirmation,
+  WindowLayout can reset its Accessibility decision and request access again.
+  macOS still requires the user’s approval. Manual instructions remain available.
+- If the app is missing from Settings, choose **Not listed?** and use
+  **Request Access** to ask macOS without resetting access. Manual setup and
+  **Copy Path and Open Settings** remain available.
+- If another copy prevented recovery, quit it and use **Check Again** in the
+  same window. Resetting access still requires a fresh confirmation.
+- **Help → Older App Backups…** locates verified older copies in Finder.
+  The current rollback copy stays in **Last Update…**.
+
+### Fixed
+- Separate window resizing from positioning so an in-progress resize is less
+  likely to undo the move. Check the resulting frame again before reporting
+  success. Skip a delayed move if a drag or an unexpected frame change intervenes.
+- Recheck the frame if the first read after a successful resize fails. A late
+  display notification from a completed transition can no longer cancel a
+  newer restore.
+- Ignore small panels when matching windows. Partial restores skip ambiguous
+  matches when the number of similar windows changes. Diagnostics show how many
+  were skipped. Identical or hidden titles still depend on window order.
+- Keep a delayed Accessibility check from starting a full restore after a
+  manual selection. Clear old access warnings once the running app has access.
+- Refresh the access guide on language changes. Cancel pending reset prompts
+  and prevent recovery actions during an update check.
+- Confirm layout deletion and warn before saving via the keyboard shortcut
+  when Stage Manager is active.
+- Seed a missing iCloud file on startup when sync is enabled, merging concurrent
+  writes. Prefer the newest automatic snapshot when no saved layout matches.
+- Reject accidental ad-hoc release signing and version downgrades. Check build
+  numbers and update keys against the previous app and verify the key before
+  signing a manifest.
+
 ## [1.1.3-rc.4] — 2026-12-12
 
 Diagnostic candidate for [issue #2](https://github.com/sylpht/WindowLayout/issues/2),

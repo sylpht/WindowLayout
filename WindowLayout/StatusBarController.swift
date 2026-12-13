@@ -6,12 +6,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var diagnosticsOpen = false
     private var issueReportOpen = false
+    private var confirmingStageSave = false
     private var previewController: PreviewWindowController?
 
     override init() {
         super.init()
         setupIcon()
-        menu.minimumWidth = 280
+        menu.minimumWidth = 314
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
@@ -36,9 +37,17 @@ class StatusBarController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         button.image = defaultIconImage()
         button.image?.isTemplate = true
-        button.toolTip = L.s("WindowLayout — расположения окон",
-                             "WindowLayout — window arrangements",
-                             "WindowLayout — 窗口布局")
+        button.toolTip = Self.defaultToolTip
+    }
+
+    private static var defaultToolTip: String {
+        L.s("WindowLayout — расположения окон", "WindowLayout — window arrangements", "WindowLayout — 窗口布局")
+    }
+
+    /// Diagnostics retain the previous operation, even after its blocker has cleared.
+    static func menuSummary(_ report: LayoutOperationReport?, trusted: Bool) -> String? {
+        guard trusted, let report, report.outcome != .blocked(.accessibilityDenied) else { return nil }
+        return report.summary
     }
 
     private func defaultIconImage() -> NSImage? {
@@ -69,7 +78,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         let icon = NSImage(systemSymbolName: symbolName, accessibilityDescription: report.summary)?
             .withSymbolConfiguration(cfg)
         icon?.isTemplate = true
-        button.image = icon
+        setFeedbackIcon(icon, on: button)
         button.toolTip = "WindowLayout · \(report.summary)"
 
         flashGeneration &+= 1
@@ -78,14 +87,33 @@ class StatusBarController: NSObject, NSMenuDelegate {
             guard let self, self.flashGeneration == myGen else { return }
             let img = self.defaultIconImage()
             img?.isTemplate = true
-            self.statusItem.button?.image = img
+            if let button = self.statusItem.button {
+                self.setFeedbackIcon(img, on: button)
+                button.toolTip = Self.defaultToolTip
+            }
         }
     }
 
+    private func setFeedbackIcon(_ icon: NSImage?, on button: NSStatusBarButton) {
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.14
+            button.layer?.add(fade, forKey: "operationFeedback")
+        }
+        button.image = icon
+    }
+
     func refreshMenu() {
+        if let settings, settings.window?.isVisible == true { settings.refresh() }
+        previewController?.refreshAccess()
         menu.removeAllItems()
 
         let isAccessible = AXIsProcessTrusted()
+        let lastReport = LayoutManager.shared.lastOperationReport
+        if isAccessible, lastReport?.outcome == .blocked(.accessibilityDenied) {
+            statusItem.button?.toolTip = Self.defaultToolTip
+        }
         let currentProfiles = LayoutManager.shared.profilesForCurrentSetup()
 
         menu.addItem(makeHeader(isAccessible: isAccessible, profileCount: currentProfiles.count))
@@ -100,9 +128,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
         if !isAccessible {
             menu.addItem(action(
-                L.s("Разрешить Универсальный доступ →", "Enable Accessibility Access →", "开启辅助功能权限 →"),
+                L.s("Настроить Универсальный доступ…", "Set Up Accessibility…", "设置辅助功能权限…"),
                 symbol: "lock.open",
-                sel: #selector(openAccessibilitySettings)
+                sel: #selector(showAccessGuide)
             ))
         } else {
             menu.addItem(action(
@@ -113,33 +141,15 @@ class StatusBarController: NSObject, NSMenuDelegate {
             ))
         }
 
-        if !currentProfiles.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(sectionHeader(L.s("СОХРАНЁННЫЕ РАСПОЛОЖЕНИЯ", "SAVED LAYOUTS", "已保存的布局")))
-            for profile in currentProfiles {
-                addProfileItems(profile, canRestore: isAccessible)
-            }
-            let preview = NSMenuItem(title: L.s("Предпросмотр и выбор окон…", "Preview and Select Windows…", "预览并选择窗口…"),
-                                     action: nil, keyEquivalent: "")
-            preview.image = symbol("rectangle.inset.filled.and.person.filled")
-            let previews = NSMenu()
-            previews.autoenablesItems = false
-            for profile in currentProfiles {
-                let item = action(profile.name, symbol: "display", sel: #selector(previewProfile(_:)))
-                item.representedObject = profile.id.uuidString
-                previews.addItem(item)
-            }
-            preview.submenu = previews
-            menu.addItem(preview)
-        }
+        Self.addLayouts(currentProfiles, to: menu, canRestore: isAccessible, target: self)
 
         if !isAccessible {
             menu.addItem(.separator())
             menu.addItem(action(L.s("Проверить доступ…", "Check Access…", "检查权限…"),
                                 symbol: "checkmark.shield", sel: #selector(showDiagnostics)))
-        } else if let report = LayoutManager.shared.lastOperationReport {
+        } else if let summary = Self.menuSummary(lastReport, trusted: isAccessible) {
             menu.addItem(.separator())
-            menu.addItem(action("\(report.summary)…", symbol: "info.circle", sel: #selector(showDiagnostics)))
+            menu.addItem(action("\(summary)…", symbol: "info.circle", sel: #selector(showDiagnostics)))
         }
         menu.addItem(.separator())
 
@@ -156,61 +166,16 @@ class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(auto)
 
         if stageActive {
-            let warn = NSMenuItem(
-                title: L.s("⚠︎ Stage Manager активен — автовосстановление пропускается",
-                           "⚠︎ Stage Manager active — auto-restore skipped",
-                           "⚠︎ Stage Manager 已开启 — 自动还原已跳过"),
-                action: nil, keyEquivalent: ""
-            )
+            let warn = NSMenuItem(title: L.s("Пауза из-за Stage Manager", "Paused by Stage Manager", "台前调度已暂停自动还原"),
+                                  action: nil, keyEquivalent: "")
             warn.isEnabled = false
-            warn.image = symbol("exclamationmark.triangle")
+            warn.image = symbol("pause.circle")
             menu.addItem(warn)
         }
 
-        // Hotkeys hint (disabled, informative)
-        let hint = NSMenuItem(
-            title: L.s("Хоткеи: ⌘⇧⌥S — сохранить, ⌘⇧⌥R — восстановить",
-                       "Hotkeys: ⌘⇧⌥S save · ⌘⇧⌥R restore",
-                       "快捷键：⌘⇧⌥S 保存 · ⌘⇧⌥R 还原"),
-            action: nil, keyEquivalent: ""
-        )
-        hint.isEnabled = false
-        hint.image = symbol("keyboard")
-        menu.addItem(hint)
-
-        let login = action(
-            L.s("Запускать при входе", "Launch at Login", "登录时启动"),
-            symbol: "arrow.up.circle",
-            sel: #selector(toggleLaunchAtLogin)
-        )
-        login.state = isLoginEnabled ? .on : .off
-        menu.addItem(login)
-
-        menu.addItem(makeSyncMenuItem())
-
-        // Privacy toggle — opt-in, hides window titles in saved/synced layouts.
-        let privacy = action(
-            L.s("Не сохранять заголовки окон",
-                "Don't save window titles",
-                "不保存窗口标题"),
-            symbol: "eye.slash",
-            sel: #selector(togglePrivacyHideTitles)
-        )
-        privacy.state = UserDefaults.standard.bool(forKey: LayoutManager.privacyHideTitlesPrefKey) ? .on : .off
-        privacy.toolTip = L.s(
-            "Окна одного приложения будут различаться по порядку, а не по тайтлу.",
-            "Windows of the same app will be matched by order instead of title.",
-            "同一应用的窗口将按顺序而非标题匹配。"
-        )
-        menu.addItem(privacy)
-
-        // Excluded apps submenu (only when we have AX — otherwise useless)
-        if isAccessible {
-            menu.addItem(makeExcludedAppsMenu())
-        }
-
-        // Language submenu
-        menu.addItem(makeLanguageMenu())
+        menu.addItem(.separator())
+        menu.addItem(Self.settingsMenuItem(target: self, syncEnabled: iCloudSync.shared.enabled,
+                                           syncError: LayoutManager.shared.lastSyncError))
 
         let help = NSMenuItem(title: L.s("Помощь", "Help", "帮助"), action: nil, keyEquivalent: "")
         help.image = symbol("questionmark.circle")
@@ -223,6 +188,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
         ))
         helpMenu.addItem(action(L.s("Диагностика…", "Diagnostics…", "诊断…"),
                                 symbol: "info.circle", sel: #selector(showDiagnostics)))
+        helpMenu.addItem(action(L.s("Старые копии приложения…", "Older App Backups…", "旧版应用备份…"),
+                                symbol: "archivebox", sel: #selector(showArchivedBackups)))
         helpMenu.addItem(.separator())
         let report = action(L.s("Сообщить об ошибке…", "Report a Bug…", "报告问题…"),
                             symbol: "ladybug", sel: #selector(reportIssue))
@@ -251,133 +218,128 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private func makeHeader(isAccessible: Bool, profileCount: Int) -> NSMenuItem {
         let item = NSMenuItem()
         item.isEnabled = false
-
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 50))
-
-        let title = NSTextField(labelWithString: DisplayConfiguration.friendlyName())
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 314, height: 54))
+        let icon = NSImageView(frame: NSRect(x: 14, y: 13, width: 28, height: 28))
+        icon.image = symbol(isAccessible ? "display" : "exclamationmark.shield")
+        icon.symbolConfiguration = .init(pointSize: 21, weight: .medium)
+        icon.contentTintColor = isAccessible ? .controlAccentColor : .systemOrange
+        view.addSubview(icon)
+        let count = NSScreen.screens.count
+        let configuration = DisplayConfiguration.friendlyName()
+        let title = NSTextField(labelWithString: count > 1 ? L.displaysCount(count) : configuration)
+        title.toolTip = configuration
         title.font = .systemFont(ofSize: 13, weight: .semibold)
-        title.textColor = .labelColor
         title.lineBreakMode = .byTruncatingTail
-        title.frame = NSRect(x: 14, y: 28, width: 252, height: 17)
+        title.frame = NSRect(x: 51, y: 28, width: 252, height: 17)
         view.addSubview(title)
-
-        let sub = NSTextField(labelWithString: headerSubtitle(isAccessible: isAccessible, count: profileCount))
+        let message: String
+        if !isAccessible {
+            message = L.s("Нужен Универсальный доступ", "Accessibility access required", "需要辅助功能权限")
+        } else if profileCount == 0 {
+            message = L.s("Нет сохранённых расположений", "No layouts saved for this setup", "此配置尚无保存的布局")
+        } else {
+            message = L.layoutsCount(profileCount) + L.s("  ·  ⇧ просмотр", "  ·  ⇧ preview", "  ·  ⇧ 预览")
+        }
+        let sub = NSTextField(labelWithString: message)
         sub.font = .systemFont(ofSize: 11)
         sub.textColor = isAccessible ? .secondaryLabelColor : .systemOrange
-        sub.frame = NSRect(x: 14, y: 8, width: 252, height: 15)
+        sub.frame = NSRect(x: 51, y: 10, width: 252, height: 15)
         view.addSubview(sub)
-
         item.view = view
         return item
     }
 
-    private func headerSubtitle(isAccessible: Bool, count: Int) -> String {
-        if !isAccessible {
-            return L.s("⚠️  Нужен Универсальный доступ",
-                       "⚠️  Accessibility access required",
-                       "⚠️  需要辅助功能权限")
+    // MARK: - Layouts
+
+    /// A single layout needs no second menu. Shift provides the same preview
+    /// directly on any named row while preserving one-click full restore.
+    static func addLayouts(_ profiles: [LayoutProfile], to menu: NSMenu, canRestore: Bool,
+                           target: StatusBarController?) {
+        guard let first = profiles.first else { return }
+        func item(_ title: String, _ icon: String, _ selector: Selector, _ profile: LayoutProfile,
+                  modifier: NSEvent.ModifierFlags? = nil) -> NSMenuItem {
+            let result = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+            result.target = target
+            result.representedObject = profile.id.uuidString
+            result.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            if let modifier {
+                result.keyEquivalentModifierMask = modifier
+                result.isAlternate = true
+            }
+            return result
         }
-        if count == 0 {
-            return L.s("Нет сохранённых расположений",
-                       "No layouts saved for this setup",
-                       "此配置尚无保存的布局")
+
+        let previewTitle = L.s("Предпросмотр и выбор окон…", "Preview and Select Windows…", "预览并选择窗口…")
+        let previewAction = #selector(StatusBarController.previewProfile(_:))
+        let preview = item(previewTitle, "rectangle.split.2x1", previewAction, first)
+        if profiles.count > 1 {
+            preview.action = nil
+            preview.representedObject = nil
+            let choices = NSMenu()
+            choices.autoenablesItems = false
+            for profile in profiles {
+                choices.addItem(item(profile.name, "display", previewAction, profile))
+            }
+            preview.submenu = choices
         }
-        let hint = L.s("· ⌥ удалить · ⌘ переименовать",
-                       "· ⌥ delete · ⌘ rename",
-                       "· ⌥ 删除 · ⌘ 重命名")
-        return "\(L.layoutsCount(count)) \(hint)"
-    }
+        menu.addItem(preview)
+        menu.addItem(.separator())
+        let heading = NSMenuItem(title: L.s("Восстановить", "Restore", "还原"), action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        heading.attributedTitle = NSAttributedString(string: heading.title,
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)])
+        menu.addItem(heading)
 
-    private func sectionHeader(_ text: String) -> NSMenuItem {
-        let item = NSMenuItem()
-        item.isEnabled = false
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 10, weight: .semibold)
-        label.textColor = .tertiaryLabelColor
-        label.frame = NSRect(x: 14, y: 2, width: 252, height: 14)
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 18))
-        view.addSubview(label)
-        item.view = view
-        return item
-    }
-
-    // MARK: - Profile items
-
-    private func addProfileItems(_ profile: LayoutProfile, canRestore: Bool) {
-        let age = L.timeAgo(Int(Date().timeIntervalSince(profile.capturedAt)))
-
-        let restore = NSMenuItem(title: profile.name, action: #selector(restoreProfile(_:)), keyEquivalent: "")
-        restore.target = self
-        restore.representedObject = profile.id.uuidString
-        restore.image = symbol("arrow.counterclockwise.circle.fill")
-        restore.attributedTitle = layoutTitleAttributed(name: profile.name, age: age)
-        restore.isEnabled = canRestore
-        menu.addItem(restore)
-
-        let deleteWord = L.s("Удалить", "Delete", "删除")
-        let del = NSMenuItem(title: "\(deleteWord) «\(profile.name)»",
-                             action: #selector(deleteProfile(_:)), keyEquivalent: "")
-        del.target = self
-        del.representedObject = profile.id.uuidString
-        del.keyEquivalentModifierMask = .option
-        del.isAlternate = true
-        del.image = symbol("trash.fill")
-        menu.addItem(del)
-
-        let renameWord = L.s("Переименовать", "Rename", "重命名")
-        let ren = NSMenuItem(title: "\(renameWord) «\(profile.name)»…",
-                             action: #selector(renameProfile(_:)), keyEquivalent: "")
-        ren.target = self
-        ren.representedObject = profile.id.uuidString
-        ren.keyEquivalentModifierMask = .command
-        ren.isAlternate = true
-        ren.image = symbol("pencil")
-        menu.addItem(ren)
-    }
-
-    private func layoutTitleAttributed(name: String, age: String) -> NSAttributedString {
-        let padding = String(repeating: " ", count: max(0, 28 - name.count))
-        let full = "\(name)\(padding)\(age)"
-        let attr = NSMutableAttributedString(string: full)
-        attr.addAttributes([
-            .font: NSFont.systemFont(ofSize: 13),
-            .foregroundColor: NSColor.labelColor
-        ], range: NSRange(location: 0, length: name.count))
-        attr.addAttributes([
-            .font: NSFont.systemFont(ofSize: 11),
-            .foregroundColor: NSColor.secondaryLabelColor
-        ], range: NSRange(location: name.count, length: full.count - name.count))
-        return attr
+        for profile in profiles {
+            let name = profile.name
+            let restore = item(name, "arrow.counterclockwise", #selector(StatusBarController.restoreProfile(_:)), profile)
+            let age = L.timeAgo(Int(Date().timeIntervalSince(profile.capturedAt)))
+            let title = NSMutableAttributedString(string: name, attributes: [.font: NSFont.menuFont(ofSize: 13)])
+            title.append(NSAttributedString(string: "   \(age)", attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+            restore.attributedTitle = title
+            restore.isEnabled = canRestore
+            restore.toolTip = L.s("⇧ Предпросмотр   ⌘ Переименовать   ⌥ Удалить",
+                                  "⇧ Preview   ⌘ Rename   ⌥ Delete", "⇧ 预览   ⌘ 重命名   ⌥ 删除")
+            menu.addItem(restore)
+            menu.addItem(item(L.s("Просмотреть «\(name)»…", "Preview “\(name)”…", "预览“\(name)”…"),
+                              "eye", previewAction, profile, modifier: .shift))
+            menu.addItem(item(L.s("Удалить «\(name)»…", "Delete “\(name)”…", "删除“\(name)”…"),
+                              "trash", #selector(StatusBarController.deleteProfile(_:)), profile, modifier: .option))
+            menu.addItem(item(L.s("Переименовать «\(name)»…", "Rename “\(name)”…", "重命名“\(name)”…"),
+                              "pencil", #selector(StatusBarController.renameProfile(_:)), profile, modifier: .command))
+        }
     }
 
     // MARK: - Excluded apps submenu
 
-    private func makeExcludedAppsMenu() -> NSMenuItem {
-        let parent = NSMenuItem(
-            title: L.s("Исключённые приложения", "Excluded Apps", "排除的应用"),
-            action: nil, keyEquivalent: ""
-        )
-        parent.image = symbol("hand.raised")
-
+    private func makeExcludedAppsMenu() -> NSMenu {
         let sub = NSMenu()
         sub.autoenablesItems = false
 
         let excluded = Set(UserDefaults.standard.stringArray(forKey: "excludedApps") ?? [])
-        let apps = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
-            .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
+        var names: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            if let id = app.bundleIdentifier { names[id] = app.localizedName ?? id }
+        }
+        // Keep previously excluded apps individually removable after they quit.
+        for id in excluded where names[id] == nil {
+            names[id] = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?
+                .deletingPathExtension().lastPathComponent ?? id
+        }
 
-        if apps.isEmpty {
+        if names.isEmpty {
             let empty = NSMenuItem(title: L.s("Нет запущенных", "None running", "暂无运行的应用"),
                                    action: nil, keyEquivalent: "")
             empty.isEnabled = false
             sub.addItem(empty)
         } else {
-            for app in apps {
-                guard let name = app.localizedName, let bid = app.bundleIdentifier else { continue }
+            for (bid, name) in names.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
                 let it = NSMenuItem(title: name, action: #selector(toggleExcludedApp(_:)), keyEquivalent: "")
                 it.target = self
                 it.representedObject = bid
+                it.toolTip = bid
                 it.state = excluded.contains(bid) ? .on : .off
                 sub.addItem(it)
             }
@@ -393,8 +355,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
             sub.addItem(clear)
         }
 
-        parent.submenu = sub
-        return parent
+        return sub
     }
 
     @objc private func toggleExcludedApp(_ sender: NSMenuItem) {
@@ -410,38 +371,97 @@ class StatusBarController: NSObject, NSMenuDelegate {
         refreshMenu()
     }
 
-    // MARK: - Language submenu
+    // MARK: - Settings
 
-    private func makeLanguageMenu() -> NSMenuItem {
-        let parent = NSMenuItem(title: L.s("Язык", "Language", "语言"),
-                                action: nil, keyEquivalent: "")
-        parent.image = symbol("globe")
-
-        let sub = NSMenu()
-        let current = L.userPreference
-        for lang in L.Lang.allCases {
-            let item = NSMenuItem(title: lang.displayName,
-                                  action: #selector(setLanguage(_:)),
-                                  keyEquivalent: "")
-            item.target = self
-            item.representedObject = lang.rawValue
-            item.state = (lang == current) ? .on : .off
-            sub.addItem(item)
-        }
-        parent.submenu = sub
-        return parent
+    /// Keep sync failures visible even when the Settings window is closed.
+    static func settingsMenuItem(target: StatusBarController?, syncEnabled: Bool, syncError: Error?) -> NSMenuItem {
+        let failed = syncEnabled && syncError != nil
+        let title = failed
+            ? L.s("Настройки · ошибка iCloud…", "Settings · iCloud error…", "设置 · iCloud 错误…")
+            : L.s("Настройки…", "Settings…", "设置…")
+        let item = NSMenuItem(title: title, action: #selector(StatusBarController.showSettings), keyEquivalent: ",")
+        item.image = NSImage(systemSymbolName: failed ? "exclamationmark.icloud" : "gearshape",
+                             accessibilityDescription: nil)
+        item.target = target
+        item.toolTip = failed ? syncError?.localizedDescription : nil
+        return item
     }
 
-    @objc private func setLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let lang = L.Lang(rawValue: raw) else { return }
-        L.userPreference = lang
-        refreshMenu()
-        // Update tooltip after language change
-        if let button = statusItem.button {
-            button.toolTip = L.s("WindowLayout — расположения окон",
-                                 "WindowLayout — window arrangements",
-                                 "WindowLayout — 窗口布局")
+    private var settings: SettingsWindowController?
+
+    @objc private func showSettings() {
+        if settings == nil {
+            settings = SettingsWindowController(
+                read: Self.settingsSnapshot,
+                send: { [weak self] in self?.applySetting($0) },
+                exclusions: { [weak self] in self?.makeExcludedAppsMenu() ?? NSMenu() }
+            )
+        }
+        settings?.present()
+    }
+
+    private static func settingsSnapshot() -> SettingsSnapshot {
+        let login = SMAppService.mainApp.status
+        let sync = iCloudSync.shared
+        let available = sync.isAvailable
+        let enabled = sync.enabled
+        let error = enabled ? LayoutManager.shared.lastSyncError?.localizedDescription : nil
+        let detail: String
+        if !available {
+            detail = L.s("iCloud Drive недоступен", "iCloud Drive is unavailable", "iCloud 云盘不可用")
+        } else if error != nil {
+            detail = L.s("Ошибка синхронизации", "Sync failed", "同步失败")
+        } else if enabled, let date = sync.lastSyncedAt {
+            let count = LayoutManager.shared.allProfiles.filter { $0.deletedAt == nil && $0.isAutoSnapshot != true }.count
+            detail = "\(L.layoutsCount(count)) · \(L.timeAgo(Int(Date().timeIntervalSince(date))))"
+        } else if enabled {
+            detail = L.s("Ожидается первое сохранение", "Waiting for first save", "等待首次保存")
+        } else {
+            detail = L.s("Общие расположения на твоих Mac", "Share layouts across your Macs", "在多台 Mac 上共享布局")
+        }
+        let defaults = UserDefaults.standard
+        return SettingsSnapshot(
+            trusted: AXIsProcessTrusted(), launchAtLogin: login == .enabled || login == .requiresApproval,
+            needsLoginApproval: login == .requiresApproval,
+            hideTitles: defaults.bool(forKey: LayoutManager.privacyHideTitlesPrefKey),
+            excludedCount: Set(defaults.stringArray(forKey: "excludedApps") ?? []).count,
+            syncEnabled: enabled, syncAvailable: available, syncDetail: detail, syncError: error,
+            language: L.userPreference
+        )
+    }
+
+    private func applySetting(_ action: SettingsWindowController.Action) {
+        defer { refreshMenu() }
+        switch action {
+        case .launchAtLogin(let enabled):
+            do {
+                if enabled { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+            } catch {
+                let alert = NSAlert(error: error)
+                alert.messageText = L.s("Не удалось изменить запуск при входе", "Couldn’t change the login item", "无法更改登录项")
+                alert.runModal()
+            }
+        case .reviewLogin:
+            SMAppService.openSystemSettingsLoginItems()
+        case .language(let language):
+            L.userPreference = language
+            setupIcon()
+            Task { @MainActor in (NSApp.delegate as? AppDelegate)?.refreshAccessWindows() }
+        case .hideTitles(let hide):
+            UserDefaults.standard.set(hide, forKey: LayoutManager.privacyHideTitlesPrefKey)
+        case .sync(let enabled):
+            let service = iCloudSync.shared
+            guard service.enabled != enabled, !enabled || service.isAvailable else { return }
+            service.enabled = enabled
+            if enabled { LayoutManager.shared.kickPush() }
+        case .revealFolder:
+            guard iCloudSync.shared.enabled else { return }
+            revealSyncFolder()
+        case .diagnostics:
+            showDiagnostics()
+        case .openProfile(let url):
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -462,19 +482,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
         return img
     }
 
-    // MARK: - Launch at Login
-
-    private var isLoginEnabled: Bool { SMAppService.mainApp.status == .enabled }
-
-    @objc private func toggleLaunchAtLogin() {
-        do {
-            if isLoginEnabled { try SMAppService.mainApp.unregister() }
-            else              { try SMAppService.mainApp.register() }
-        } catch { }
-        refreshMenu()
-    }
-
     // MARK: - Actions
+
+    func requestSaveLayoutFromWelcome() {
+        guard AXIsProcessTrusted() else { showAccessGuide(); return }
+        promptSaveLayout()
+    }
 
     @objc private func promptSaveLayout() {
         NSApp.activate(ignoringOtherApps: true)
@@ -503,27 +516,36 @@ class StatusBarController: NSObject, NSMenuDelegate {
             let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalName = name.isEmpty ? LayoutManager.shared.suggestedNameForNewLayout() : name
 
-            // Warn if Stage Manager is active — capturing parked sidebar positions would
-            // save garbage. User can still proceed (their explicit choice).
-            if WindowEnvironment.isStageManagerActive {
-                let warn = NSAlert()
-                warn.messageText = L.s("Stage Manager активен",
-                                       "Stage Manager is active",
-                                       "Stage Manager 已开启")
-                warn.informativeText = L.s(
-                    "Окна неактивных приложений сейчас в боковой панели Stage Manager. Сохранённое расположение запомнит их именно там, и при восстановлении окна окажутся в той же боковой парковке. Выключи Stage Manager перед сохранением.",
-                    "Inactive apps' windows are currently parked in Stage Manager's sidebar. The saved layout will record those parked positions, and restoring will put windows back in the sidebar. Turn off Stage Manager first.",
-                    "非活动应用的窗口当前位于 Stage Manager 侧边栏中。保存的布局将记录这些位置,还原时窗口会回到侧边栏。请先关闭 Stage Manager。"
-                )
-                warn.alertStyle = .warning
-                warn.addButton(withTitle: L.s("Всё равно сохранить", "Save Anyway", "仍然保存"))
-                warn.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
-                if warn.runModal() != .alertFirstButtonReturn { return }
-            }
-
-            LayoutManager.shared.saveCurrentLayout(name: finalName)
-            showManualOperationFeedback()
+            saveLayout(named: finalName)
         }
+    }
+
+    /// Both global and menu saves require the same explicit choice for parked windows.
+    func saveLayout(named name: String) {
+        guard !confirmingStageSave else { return }
+        if WindowEnvironment.isStageManagerActive && AXIsProcessTrusted() {
+            confirmingStageSave = true
+            defer { confirmingStageSave = false }
+            let warn = Self.stageSaveWarning()
+            NSApp.activate(ignoringOtherApps: true)
+            guard warn.runModal() == .alertSecondButtonReturn else { return }
+        }
+        LayoutManager.shared.saveCurrentLayout(name: name)
+        showManualOperationFeedback()
+    }
+
+    static func stageSaveWarning() -> NSAlert {
+        let warn = NSAlert()
+        warn.messageText = L.s("Stage Manager активен", "Stage Manager is active", "Stage Manager 已开启")
+        warn.informativeText = L.s(
+            "Окна в боковой панели могут сохраниться в неверных позициях. Лучше выключить Stage Manager перед сохранением.",
+            "Windows parked in the sidebar may be saved in the wrong positions. Turn off Stage Manager before saving for better results.",
+            "侧边栏中的窗口位置可能保存不准确。建议先关闭台前调度。"
+        )
+        warn.alertStyle = .warning
+        warn.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
+        warn.addButton(withTitle: L.s("Всё равно сохранить", "Save Anyway", "仍然保存"))
+        return warn
     }
 
     @objc private func restoreProfile(_ sender: NSMenuItem) {
@@ -551,9 +573,35 @@ class StatusBarController: NSObject, NSMenuDelegate {
         controller.present()
     }
 
+    static func deletionPrompt(for profile: LayoutProfile) -> NSAlert {
+        let prompt = NSAlert()
+        prompt.messageText = L.s("Удалить «\(profile.name)»?", "Delete “\(profile.name)”?", "删除“\(profile.name)”？")
+        let date = DateFormatter.localizedString(from: profile.capturedAt, dateStyle: .medium, timeStyle: .medium)
+        let count = profile.windows.count
+        prompt.informativeText = L.s(
+            "\(date) · Окон \(count)\n\nОтменить удаление нельзя. При синхронизации расположение удалится и с других Mac.",
+            "\(date) · Windows saved \(count)\n\nThis cannot be undone. Syncing will also remove this layout from your other Macs.",
+            "\(date) · \(count) 个窗口\n\n删除后无法撤销。同步时，此布局也会从其他 Mac 上删除。"
+        )
+        prompt.alertStyle = .warning
+        prompt.addButton(withTitle: L.s("Отмена", "Cancel", "取消"))
+        prompt.addButton(withTitle: L.s("Удалить", "Delete", "删除")).hasDestructiveAction = true
+        return prompt
+    }
+
     @objc private func deleteProfile(_ sender: NSMenuItem) {
         guard let idString = sender.representedObject as? String,
-              let id = UUID(uuidString: idString) else { return }
+              let id = UUID(uuidString: idString),
+              let profile = LayoutManager.shared.profile(id: id) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        guard Self.deletionPrompt(for: profile).runModal() == .alertSecondButtonReturn else { return }
+        // The modal loop can deliver edits from another Mac while the user is deciding.
+        guard let current = LayoutManager.shared.profile(id: id),
+              LayoutManager.sameContent([current], [profile]) else {
+            showPersistenceError(ProfileFileStore.StoreError.changedOnDisk)
+            refreshMenu()
+            return
+        }
         if !LayoutManager.shared.deleteProfile(id: id), let error = LayoutManager.shared.lastStorageError {
             showPersistenceError(error)
         }
@@ -658,9 +706,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
         alert.informativeText = trusted
             ? L.s("Можно скопировать показанный текст. Этот текст диагностики не отправляется автоматически.",
                   "You can copy the text shown below. This diagnostic text is not sent automatically.", "可以复制下方显示的文字，此诊断文本不会自动发送。")
-            : L.s("macOS не подтвердила доступ для этой копии. Если переключатель уже включён, закрой WindowLayout, замени в настройках только его запись на эту копию и запусти её снова.",
-                  "macOS did not confirm access for this copy. If the switch is already on, quit WindowLayout, replace only its entry in Settings with this copy, and reopen it.",
-                  "macOS 尚未确认当前副本的权限。如果开关已开启，请退出 WindowLayout，在系统设置中仅用此副本替换它的条目，然后重新打开。")
+            : L.s("macOS не подтвердила доступ для этой копии. В разделе «Настроить доступ» есть инструкция на случай, если переключатель уже включён.",
+                  "macOS hasn’t granted this copy access. Choose Set Up Access for help if the switch is already on.",
+                  "macOS 尚未授权当前副本。如果开关已开启，请选择“设置权限”查看说明。")
             + "\n\n" + L.s("Запущенная копия (путь не копируется):", "Running copy (path is not copied):",
                             "正在运行的副本（路径不会复制）：") + "\n" + Bundle.main.bundleURL.path
         alert.accessoryView = scroll
@@ -669,7 +717,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         let copy = alert.addButton(withTitle: L.s("Скопировать диагностику", "Copy Diagnostics", "复制诊断信息"))
         copy.keyEquivalent = ""
         if !trusted {
-            alert.addButton(withTitle: L.s("Открыть настройки", "Open Settings", "打开设置"))
+            alert.addButton(withTitle: L.s("Настроить доступ…", "Set Up Access…", "设置权限…"))
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -679,7 +727,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
             pasteboard.clearContents()
             if !pasteboard.setString(text, forType: .string) { NSSound.beep() }
         case .alertThirdButtonReturn where !trusted:
-            openAccessibilitySettings()
+            showAccessGuide()
         default: break
         }
     }
@@ -784,77 +832,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
         refreshMenu()
     }
 
-    @objc private func togglePrivacyHideTitles() {
-        let key = LayoutManager.privacyHideTitlesPrefKey
-        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
-        refreshMenu()
-    }
-
-    // MARK: - iCloud sync menu
-
-    private func makeSyncMenuItem() -> NSMenuItem {
-        let sync = iCloudSync.shared
-        let count = LayoutManager.shared.allProfiles.filter { $0.deletedAt == nil && $0.isAutoSnapshot != true }.count
-
-        let title: String
-        if !sync.isAvailable {
-            title = L.s("Синхронизация iCloud (iCloud Drive выключен)",
-                        "Sync via iCloud (iCloud Drive disabled)",
-                        "iCloud 同步(iCloud Drive 未启用)")
-        } else if sync.enabled, LayoutManager.shared.lastSyncError != nil {
-            title = L.s("Синхронизация iCloud · ошибка", "Sync via iCloud · error", "iCloud 同步 · 错误")
-        } else if sync.enabled, let date = sync.lastSyncedAt {
-            let age = L.timeAgo(Int(Date().timeIntervalSince(date)))
-            title = L.s("Синхронизация iCloud · \(count) · \(age)",
-                        "Sync via iCloud · \(count) layouts · \(age)",
-                        "iCloud 同步 · \(count) 个 · \(age)")
-        } else if sync.enabled {
-            title = L.s("Синхронизация iCloud · ожидает первого сохранения",
-                        "Sync via iCloud · waiting for first save",
-                        "iCloud 同步 · 等待首次保存")
-        } else {
-            title = L.s("Синхронизация iCloud",
-                        "Sync via iCloud",
-                        "iCloud 同步")
-        }
-        let item = action(title, symbol: "icloud", sel: #selector(toggleSync))
-        item.state = sync.enabled ? .on : .off
-        item.isEnabled = sync.enabled || sync.isAvailable
-        item.toolTip = LayoutManager.shared.lastSyncError?.localizedDescription
-
-        if sync.enabled {
-            let sub = NSMenu()
-            sub.addItem(action(L.s("Выключить синхронизацию", "Turn Off Sync", "关闭同步"),
-                               symbol: "icloud.slash", sel: #selector(disableSync)))
-            if sync.isAvailable {
-                sub.addItem(action(L.s("Показать в Finder", "Reveal in Finder", "在 Finder 中显示"),
-                                   symbol: "folder", sel: #selector(revealSyncFolder)))
-            }
-            item.submenu = sub
-        }
-        return item
-    }
-
-    @objc private func disableSync() {
-        iCloudSync.shared.enabled = false
-        refreshMenu()
-    }
-
-    @objc private func toggleSync() {
-        let wasEnabled = iCloudSync.shared.enabled
-        iCloudSync.shared.enabled.toggle()
-        if iCloudSync.shared.enabled {
-            // Push current profiles so the iCloud copy reflects current state.
-            LayoutManager.shared.kickPush()
-            // If folder was just created, reveal it so the user can see it exists.
-            if !wasEnabled, let folder = iCloudSync.shared.syncFolderURL,
-               FileManager.default.fileExists(atPath: folder.path) {
-                NSWorkspace.shared.activateFileViewerSelecting([folder])
-            }
-        }
-        refreshMenu()
-    }
-
     @objc private func revealSyncFolder() {
         guard let folder = iCloudSync.shared.syncFolderURL else { return }
         // Folder may be missing if sync was just disabled and macOS hasn't created it yet,
@@ -864,9 +841,57 @@ class StatusBarController: NSObject, NSMenuDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 
-    @objc private func openAccessibilitySettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-        NSWorkspace.shared.open(url)
+    private var showingArchives = false
+
+    @MainActor @objc private func showArchivedBackups() {
+        guard !showingArchives else { return }
+        showingArchives = true
+        Task { @MainActor in
+            defer { showingArchives = false }
+            let copies = await Task.detached(priority: .userInitiated) {
+                UpdateInstaller.archivedBackups()
+            }.value
+            let alert = NSAlert()
+            alert.messageText = L.s("Старые копии приложения", "Older App Backups", "旧版应用备份")
+            NSApp.activate(ignoringOtherApps: true)
+            guard !copies.isEmpty else {
+                alert.informativeText = L.s("Старых копий с подтверждённой версией не найдено.",
+                                            "No verified older copies were found.", "未找到已验证的旧版备份。")
+                alert.runModal()
+                return
+            }
+            alert.informativeText = L.s(
+                "Здесь только прошлые сборки. Копия для отката и сохранённые расположения в список не входят.",
+                "Only older app builds appear here. Your current rollback copy and saved layouts are excluded.",
+                "这里只列出旧版应用，不包括当前的回退备份和已保存的布局。"
+            )
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+            picker.setAccessibilityLabel(alert.messageText)
+            for copy in copies {
+                picker.menu?.addItem(withTitle: "WindowLayout \(copy.version)", action: nil, keyEquivalent: "")
+            }
+            picker.selectItem(at: 0)
+            alert.accessoryView = picker
+            alert.addButton(withTitle: L.s("Показать в Finder", "Show in Finder", "在访达中显示"))
+            alert.addButton(withTitle: L.s("Закрыть", "Close", "关闭"))
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  copies.indices.contains(picker.indexOfSelectedItem) else { return }
+            let copy = copies[picker.indexOfSelectedItem]
+            guard let url = await Task.detached(priority: .userInitiated, operation: {
+                UpdateInstaller.verifiedArchiveURL(copy)
+            }).value else {
+                let changed = NSAlert()
+                changed.messageText = L.s("Список копий изменился. Открой его заново.",
+                                          "The backup list changed. Reopen it and try again.", "备份列表已更改，请重新打开。")
+                changed.runModal()
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    @objc private func showAccessGuide() {
+        Task { @MainActor in (NSApp.delegate as? AppDelegate)?.showAccessGuide() }
     }
 
     @objc private func showWelcome() {

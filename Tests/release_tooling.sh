@@ -9,6 +9,8 @@ PASSED=0
 FAILED=0
 OLD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 NEW_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+TEST_KEY='MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY='
+OTHER_KEY='MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXc='
 
 fail() { printf '    %s\n' "$*" >&2; return 1; }
 
@@ -61,7 +63,8 @@ EOF
 execute_cli() {
     if PATH="$FIXTURE/bin:$PATH" RELEASE_TEST_TOOL_LOG="$FIXTURE/tool-calls" \
         RELEASE_TEST_CASE="$FIXTURE" WL_SIGN_IDENTITY="${TEST_IDENTITY-}" \
-        RELEASE_TEST_FAIL="${BUILD_FAILURE-}" \
+        RELEASE_TEST_FAIL="${BUILD_FAILURE-}" WL_UPDATE_PUBLIC_KEY="${TEST_UPDATE_KEY-}" \
+        WL_ERROR_REPORT_URL='' \
         /bin/bash "$FIXTURE/make_release.sh" "$@" > "$CLI_OUTPUT" 2>&1; then
         CLI_STATUS=0
     else
@@ -296,13 +299,24 @@ reject_continuity() {
     assert_untouched
 }
 
+make_previous_app() {
+    local plist="$1/Contents/Info.plist"
+    mkdir -p "$1/Contents" || return 1
+    cp "$FIXTURE/WindowLayout/Info.plist" "$plist" || return 1
+    /usr/bin/plutil -replace CFBundleVersion -string "$2" "$plist" || return 1
+    if [ -n "${3-}" ]; then
+        /usr/bin/plutil -replace WLUpdatePublicKey -string "$3" "$plist" || return 1
+    fi
+}
+
 continuity_release() {
     make_fixture || return 1
     enable_build_stubs || return 1
     TEST_IDENTITY='Developer ID Application: Test (FAKE)'
     BUILD_FAILURE="$1"
     local previous="$FIXTURE/previous app"
-    mkdir "$previous" || return 1
+    make_previous_app "$previous" 5 "${2-}" || return 1
+    TEST_UPDATE_KEY="${3-}"
     printf 'keep previous app\n' > "$previous/untouched"
     execute_cli --tag v1.1.3-rc.3 --previous-app "$previous"
     [ "$(cat "$FIXTURE/checked-previous")" = "$previous" ] \
@@ -320,6 +334,75 @@ continuity_release() {
             && [ "$(cat "$FIXTURE/release/WindowLayout.dmg")" = 'new verified DMG' ] \
             || { cat "$CLI_OUTPUT" >&2; fail "Compatible release failed"; return 1; }
     fi
+}
+
+reject_metadata() {
+    make_fixture || return 1
+    local previous="$FIXTURE/previous app"
+    make_previous_app "$previous" "$1" "$2" || return 1
+    TEST_IDENTITY='WindowLayout Local Release'
+    TEST_UPDATE_KEY="$3"
+    execute_cli --tag v1.1.3-rc.5 --previous-app "$previous" --dry-run
+    [ "$CLI_STATUS" -ne 0 ] && grep -F "$4" "$CLI_OUTPUT" >/dev/null \
+        || { cat "$CLI_OUTPUT" >&2; fail "Invalid update metadata passed preflight"; return 1; }
+    assert_untouched
+}
+
+check_version_change() {
+    make_fixture || return 1
+    local previous="$FIXTURE/previous app"
+    make_previous_app "$previous" 5 || return 1
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$1" "$previous/Contents/Info.plist" || return 1
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$2" "$FIXTURE/WindowLayout/Info.plist" || return 1
+    execute_cli --tag "v$2-rc.5" --previous-app "$previous" --dry-run
+    if [ "$3" = allow ]; then
+        [ "$CLI_STATUS" -eq 0 ] || { cat "$CLI_OUTPUT" >&2; fail "Rejected $1 → $2"; return 1; }
+    else
+        [ "$CLI_STATUS" -ne 0 ] && grep -F CFBundleShortVersionString "$CLI_OUTPUT" >/dev/null \
+            || { cat "$CLI_OUTPUT" >&2; fail "Expected a version error for $1 → $2"; return 1; }
+    fi
+    assert_untouched
+}
+
+check_migration_example() {
+    # Check the documented command without executing any Markdown as a shell script.
+    awk '
+        /^: .*WL_UPDATE_PUBLIC_KEY/ { checked = 1 }
+        checked && /^export WL_UPDATE_PUBLIC_KEY$/ { exported = 1 }
+        checked && /\.\/make_release\.sh/ { found = exported; exit }
+        END { exit !found }
+    ' "$REPO_ROOT/CONTRIBUTING.md" || fail "Export the public key before invoking the Developer ID migration build"
+}
+
+manifest_key_binding() {
+    make_fixture || return 1
+    local app="$FIXTURE/Previous.app" key="$FIXTURE/test-key" tool="$FIXTURE/sign-update"
+    local output="$FIXTURE/update.json" public_key
+    # Use only a disposable key and a synthetic archive, never a real signing identity.
+    swiftc "$REPO_ROOT/scripts/sign_update.swift" -o "$tool" || return 1
+    public_key=$("$tool" new-key "$key") || return 1
+    make_previous_app "$app" 5 || return 1
+    local plist="$app/Contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleIdentifier -string com.windowlayout.app "$plist" || return 1
+    /usr/bin/plutil -replace LSMinimumSystemVersion -string 13.0 "$plist" || return 1
+    local args=(manifest "$key" "$FIXTURE/release/WindowLayout.dmg" "$app"
+        https://github.com/sylpht/WindowLayout/releases/download/v1.1.3/WindowLayout.dmg
+        stable 2099-01-01T00:00:00Z "$output")
+    printf 'existing metadata\n' > "$output"
+    local candidate
+    for candidate in '' "$OTHER_KEY"; do
+        if [ -n "$candidate" ]; then
+            /usr/bin/plutil -replace WLUpdatePublicKey -string "$candidate" "$plist" || return 1
+        fi
+        if "$tool" "${args[@]}" > "$CLI_OUTPUT" 2>&1; then
+            fail "Signed a manifest for a missing or mismatched update key"; return 1
+        fi
+        grep -F WLUpdatePublicKey "$CLI_OUTPUT" >/dev/null && [ "$(cat "$output")" = 'existing metadata' ] \
+            || { cat "$CLI_OUTPUT" >&2; fail "Wrong key must preserve existing metadata"; return 1; }
+    done
+    /usr/bin/plutil -replace WLUpdatePublicKey -string "$public_key" "$plist" || return 1
+    "$tool" "${args[@]}" || return 1
+    /usr/bin/plutil -extract signature raw -expect string "$output" >/dev/null
 }
 
 assert_untouched() {
@@ -502,6 +585,8 @@ test_case "same-version cask with missing SHA is rejected" helper_invalid_sha mi
 test_case "same-version cask with duplicate SHA is rejected" helper_invalid_sha duplicate 1.1.3
 test_case "release requires an explicit distribution identity before work" reject_signing ''
 test_case "implicit ad-hoc identity is rejected before work" reject_signing '-'
+test_case "migration cannot enable implicit ad-hoc signing" reject_signing '-' --identity-migration
+test_case "planning rejects implicit ad-hoc migration" reject_signing '-' --identity-migration --dry-run
 test_case "Apple Development identity is rejected before work" reject_signing 'Apple Development: Test (FAKE)'
 test_case "malformed certificate fingerprint is rejected before work" reject_signing 0123456789ABCDEF
 test_case "ad-hoc mode rejects a conflicting distribution identity" reject_signing 'Developer ID Application: Test (FAKE)' --ad-hoc
@@ -529,6 +614,26 @@ test_case "repeated identity-migration flag is rejected" reject_continuity dupli
 test_case "ad-hoc diagnostic rejects a previous-app comparison" reject_continuity ad-hoc-previous
 test_case "ad-hoc diagnostic rejects an identity migration flag" reject_continuity ad-hoc-migration
 test_case "normal update checks its previous app with spaces in its path" continuity_release ''
+test_case "an older app without a feed can adopt a valid update key" continuity_release '' '' "$TEST_KEY"
+test_case "a normal update preserves its feed key" continuity_release '' "$TEST_KEY" "$TEST_KEY"
+test_case "reused build numbers are rejected" reject_metadata 6 '' '' CFBundleVersion
+test_case "lower build numbers are rejected" reject_metadata 7 '' '' CFBundleVersion
+test_case "malformed previous builds fail closed" reject_metadata 05 '' '' CFBundleVersion
+test_case "an RC may increase its build at the same version" check_version_change 1.1.3 1.1.3 allow
+test_case "a higher build cannot downgrade the patch version" check_version_change 1.1.4 1.1.3 reject
+test_case "a two-digit patch is newer than a single-digit patch" check_version_change 1.1.9 1.1.10 allow
+test_case "a patch increase cannot hide a minor downgrade" check_version_change 1.10.0 1.9.99 reject
+test_case "a major upgrade may reset both lower components" check_version_change 1.99.99 2.0.0 allow
+test_case "a major downgrade is never an update" check_version_change 2.0.0 1.99.99 reject
+test_case "legacy version 1.1.2 without a feed remains upgradable" check_version_change 1.1.2 1.1.3 allow
+test_case "two-component app versions are invalid even for a previous app" check_version_change 1.1 1.1.3 reject
+test_case "previous version components must be canonical" check_version_change 1.01.3 1.1.3 reject
+test_case "version components follow the updater's nine-digit limit" check_version_change 1.1.3 1.1.1000000000 reject
+test_case "the Developer ID example exports the key for the build process" check_migration_example
+test_case "a previous update key cannot be dropped" reject_metadata 5 "$TEST_KEY" '' WLUpdatePublicKey
+test_case "a previous update key cannot be replaced" reject_metadata 5 "$TEST_KEY" "$OTHER_KEY" WLUpdatePublicKey
+test_case "new update keys must be 32 bytes" reject_metadata 5 '' YWJj WLUpdatePublicKey
+test_case "manifest signer must match the embedded key" manifest_key_binding
 test_case "failed continuity check preserves the previous release and prevents packaging" continuity_release continuity
 
 printf '\nRelease tooling: %s passed, %s failed\n' "$PASSED" "$FAILED"

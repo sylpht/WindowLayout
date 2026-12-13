@@ -1,12 +1,20 @@
 import AppKit
 
 final class UpdateMenuController: NSObject {
-    static let shared = UpdateMenuController()
+    static let shared = UpdateMenuController(standaloneGuide: {
+        (NSApp.delegate as? AppDelegate)?.standaloneAccessGuide
+    })
     private var busy = false
+    private(set) var checkingUpdates = false
+    private var restoringAccess = false
+    private let standaloneGuide: @MainActor () -> AccessGuide?
     private(set) var diskOperationInProgress = false
     private var completionWindow: UpdateCompletionWindow?
 
-    private override init() { super.init() }
+    init(standaloneGuide: @escaping @MainActor () -> AccessGuide?) {
+        self.standaloneGuide = standaloneGuide
+        super.init()
+    }
 
     func menuItem() -> NSMenuItem? {
         if UpdateInstaller.lastFailure() != nil {
@@ -22,9 +30,14 @@ final class UpdateMenuController: NSObject {
         let hasRecovery = UpdateInstaller.availableRecovery() != nil
         guard canCheck || hasRecovery else { return nil }
         if hasRecovery && !canCheck { return recentUpdateItem() }
-        let title = busy
-            ? L.s("Подготовка обновления…", "Preparing Update…", "正在准备更新…")
-            : L.s("Обновить…", "Update…", "检查更新…")
+        let title: String
+        if restoringAccess {
+            title = L.s("Восстановление доступа…", "Restoring Access…", "正在恢复权限…")
+        } else if busy {
+            title = L.s("Подготовка обновления…", "Preparing Update…", "正在准备更新…")
+        } else {
+            title = L.s("Обновить…", "Update…", "检查更新…")
+        }
         let item = NSMenuItem(title: title, action: #selector(checkForUpdates), keyEquivalent: "")
         item.target = self
         item.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
@@ -103,8 +116,33 @@ final class UpdateMenuController: NSObject {
         }
     }
 
+    /// Respect the same exclusion and shutdown rules as replacement and rollback.
+    /// Do not hold this lock while the user is reading the confirmation.
     @MainActor
-    func refreshCompletionAccess() { completionWindow?.refreshAccess() }
+    func withAccessRecovery(_ operation: @MainActor () async -> Bool) async -> Bool? {
+        guard !busy else { return nil }
+        busy = true
+        restoringAccess = true
+        diskOperationInProgress = true
+        defer {
+            restoringAccess = false
+            diskOperationInProgress = false
+            busy = false
+        }
+        return await operation()
+    }
+
+    @MainActor
+    func refreshCompletionAccess() {
+        if completionWindow?.window?.isVisible == true { completionWindow?.refreshAccess() }
+    }
+
+    @MainActor
+    func focusVisibleCompletion() -> Bool {
+        guard let completionWindow, completionWindow.window?.isVisible == true else { return false }
+        completionWindow.present()
+        return true
+    }
 
     @objc private func showLastUpdate() {
         Task { @MainActor in presentLastUpdate() }
@@ -113,6 +151,7 @@ final class UpdateMenuController: NSObject {
     @MainActor
     @discardableResult
     private func showCompletion(_ recovery: UpdateInstaller.Recovery) -> Bool {
+        (NSApp.delegate as? AppDelegate)?.closeAccessGuide()
         completionWindow?.close()
         let controller = UpdateCompletionWindow(recovery: recovery, onRollback: { [weak self] recovery in
             self?.beginRollback(recovery)
@@ -198,11 +237,25 @@ final class UpdateMenuController: NSObject {
         present(L.s("Не удалось завершить обновление", "Update Didn’t Complete", "更新未完成"), details)
     }
 
-    @objc func checkForUpdates() {
-        guard !busy, let configuration = try? UpdateConfiguration(bundle: .main) else { return }
-        busy = true
+    @MainActor
+    func runUpdateCheck(_ operation: @escaping @MainActor () async -> Void) {
+        guard !busy else { return }
+        func setChecking(_ value: Bool) {
+            busy = value
+            checkingUpdates = value
+            completionWindow?.guide.setCheckingUpdates(value)
+            standaloneGuide()?.setCheckingUpdates(value)
+        }
+        setChecking(true)
         Task { @MainActor in
-            defer { busy = false }
+            defer { setChecking(false) }
+            await operation()
+        }
+    }
+
+    @MainActor @objc func checkForUpdates() {
+        guard let configuration = try? UpdateConfiguration(bundle: .main) else { return }
+        runUpdateCheck { [self] in
             do {
                 let envelope = try await UpdateFeed.fetchEnvelope(configuration: configuration)
                 guard let manifest = try UpdateFeed.verify(

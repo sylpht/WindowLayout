@@ -18,12 +18,14 @@ swiftc \
   WindowLayout/DisplayProfile.swift \
   WindowLayout/iCloudSync.swift \
   WindowLayout/RestoreDiagnostics.swift \
+  WindowLayout/RestoreFramePlan.swift \
   WindowLayout/RestoreScheduler.swift \
   WindowLayout/RestoreLifecycle.swift \
   WindowLayout/SnapshotMatchPool.swift \
   WindowLayout/PreviewLayout.swift \
   WindowLayout/LayoutManager.swift \
   Tests/RestoreSchedulerTests.swift \
+  Tests/RestoreFramePlanTests.swift \
   Tests/RestoreLifecycleTests.swift \
   Tests/SnapshotMatchPoolTests.swift \
   Tests/main.swift \
@@ -52,6 +54,7 @@ swiftc \
   WindowLayout/DisplayProfile.swift \
   WindowLayout/iCloudSync.swift \
   WindowLayout/RestoreDiagnostics.swift \
+  WindowLayout/RestoreFramePlan.swift \
   WindowLayout/SnapshotMatchPool.swift \
   WindowLayout/PreviewLayout.swift \
   WindowLayout/LayoutManager.swift \

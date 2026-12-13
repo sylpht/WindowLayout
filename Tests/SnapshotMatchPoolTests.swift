@@ -80,6 +80,21 @@ func runSnapshotMatchPoolTests(_ test: (String, () -> Bool) -> Void) {
         return matchedTargets(eligible) == [10]
     }
 
+    test("Snapshot matching — the capture size threshold applies before exact and ordinal matching") {
+        var pool = SnapshotMatchPool(snapshots: [savedWindow(10), savedWindow(20, title: "")])
+        let skipped = pool.matchProcess(bundleID: "example.app", windows: [
+            .window(size: CGSize(width: 50, height: 400), title: "Untitled"),
+            .window(size: CGSize(width: 800, height: 50), title: "Palette")
+        ])
+        guard skipped.count == 2, case .tooSmall = skipped[0], case .tooSmall = skipped[1],
+              pool.remainingCount(for: "example.app") == 2 else { return false }
+        let eligible = pool.matchProcess(bundleID: "example.app", windows: [
+            .window(size: CGSize(width: 51, height: 51), title: "Untitled"),
+            .window(size: nil, title: "Unknown AX size")
+        ])
+        return matchedTargets(eligible) == [10, 20]
+    }
+
     test("Snapshot matching — an empty process leaves the shared pool intact") {
         var pool = SnapshotMatchPool(snapshots: [savedWindow(10)])
         return pool.matchProcess(bundleID: "example.app", windows: []).isEmpty

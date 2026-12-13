@@ -69,13 +69,18 @@ SOURCES=(
   WindowLayout/DisplayProfile.swift
   WindowLayout/iCloudSync.swift
   WindowLayout/RestoreDiagnostics.swift
+  WindowLayout/RestoreFramePlan.swift
   WindowLayout/RestoreScheduler.swift
   WindowLayout/RestoreLifecycle.swift
   WindowLayout/PreviewLayout.swift
   WindowLayout/LayoutManager.swift
   WindowLayout/HotKeyManager.swift
+  WindowLayout/AccessIllustration.swift
+  WindowLayout/AccessRecovery.swift
+  WindowLayout/AccessGuide.swift
   WindowLayout/OnboardingWindowController.swift
   WindowLayout/PreviewWindowController.swift
+  WindowLayout/SettingsWindowController.swift
   WindowLayout/StatusBarController.swift
   WindowLayout/AppDelegate.swift
   WindowLayout/UpdateFeed.swift

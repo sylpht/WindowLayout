@@ -44,6 +44,7 @@ func tempStorageURL() -> URL {
 print("▶︎ Running WindowLayout tests\n")
 
 runRestoreSchedulerTests { name, body in test(name, body) }
+runRestoreFramePlanTests { name, body in test(name, body) }
 runRestoreLifecycleTests { name, body in test(name, body) }
 runSnapshotMatchPoolTests { name, body in test(name, body) }
 
@@ -300,6 +301,33 @@ test("Restore operation report — an empty saved set is not a successful restor
     return counts.confirmedAtTarget == 0 && counts.alreadyAtTarget == 0
         && counts.offTarget == 0 && counts.unverified == 0
         && counts.placementUnresolved == 0 && counts.unmatched == 0 && !counts.allAtTarget
+}
+
+test("Diagnostics — a failed PID still counts when ambiguity consumed the selected record") {
+    var counts = RestoreAppCounts(saved: 1)
+    counts.ambiguous = 1
+    guard !counts.hasUnresolvedAXFailure(unconsumedSaved: 0) else { return false }
+    counts.axWindowFailures = 1
+    guard counts.hasUnresolvedAXFailure(unconsumedSaved: 0),
+          counts.hasUnresolvedAXFailure(unconsumedSaved: 1) else { return false }
+    counts.ambiguous = 0
+    return !counts.hasUnresolvedAXFailure(unconsumedSaved: 0)
+        && counts.hasUnresolvedAXFailure(unconsumedSaved: 1)
+}
+
+test("Diagnostics — ambiguous selections are skipped separately from missing windows") {
+    let previousLanguage = L.userPreference
+    defer { L.userPreference = previousLanguage }
+    L.userPreference = .en
+    var counts = RestoreOperationCounts(saved: 3)
+    counts.ambiguous = 3
+    let skipped = LayoutOperationReport(action: .restore, outcome: .restored(counts))
+    guard skipped.summary.contains("tell the windows apart"), skipped.details.count == 1 else { return false }
+    counts.ambiguous = 2
+    let report = LayoutOperationReport(action: .restore, outcome: .restored(counts))
+    return !counts.allAtTarget && counts.unmatched == 1
+        && report.details.contains { $0.contains("Skipped 2") }
+        && report.details.contains { $0.contains("No matching open window: 1") }
 }
 
 test("Diagnostics — current access is separate from an earlier denied operation") {
